@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chdshitou-moviepilot-plugins"
+version = "0.1.0"
+description = "MoviePilot V3 站点热门作品图文榜单插件"
+requires-python = ">=3.9"
+dependencies = ["Pillow>=10", "apscheduler>=3.10,<4", "fastapi>=0.100"]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "httpx>=0.24", "uvicorn>=0.20", "python-multipart>=0.0.9"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.setuptools.packages.find]
+where = ["plugins.v3"]
+include = ["hotresourcedigest*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py39"

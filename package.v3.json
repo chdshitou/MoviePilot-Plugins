@@ -1,0 +1,17 @@
+{
+  "HotResourceDigest": {
+    "name": "资源榜单",
+    "description": "复用站点缓存生成综合或分站作品榜，支持版本优选、海报拼图、详情与订阅。",
+    "version": "0.1.0",
+    "icon": "Moviepilot_A.png",
+    "author": "chdshitou",
+    "level": 1,
+    "system_version": ">=3.0.0,<4",
+    "history": {
+      "v0.1.0": "首版：作品热榜、版本优选、图文通知、手机详情及订阅。"
+    },
+    "labels": "资源,榜单,通知,订阅",
+    "release": true,
+    "plugin_readme": "https://raw.githubusercontent.com/chdshitou/MoviePilot-Plugins/main/plugins.v3/hotresourcedigest/README.md"
+  }
+}
