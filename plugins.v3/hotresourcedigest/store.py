@@ -44,8 +44,8 @@ class Store:
                 old = db.execute("SELECT body FROM resources WHERE id=?", (resource.id,)).fetchone()
                 if old:
                     previous = json.loads(old[0])
-                    # 同一资源 RSS 快照不能抹掉已有 spider 人数。
-                    for field in ("seeders", "peers", "grabs"):
+                    # 同一资源 RSS 快照不能抹掉已有 spider 人数与媒体评分。
+                    for field in ("seeders", "peers", "grabs", "rating", "popularity", "vote_count"):
                         if getattr(resource, field) is None and previous.get(field) is not None:
                             setattr(resource, field, previous[field])
                 db.execute("INSERT OR REPLACE INTO resources VALUES (?,?,?,?)", (
@@ -58,9 +58,11 @@ class Store:
                        "ORDER BY rowid DESC LIMIT 2000)")
 
     def resources(self) -> list[Resource]:
-        """读取规范化快照，不读取宿主缓存文件。"""
+        """读取规范化快照，不读取宿主缓存文件；兼容历史字段集合。"""
+        allowed = set(Resource.__dataclass_fields__)
         with self.connection() as db:
-            return [Resource(**json.loads(row[0])) for row in db.execute("SELECT body FROM resources")]
+            return [Resource(**{k: v for k, v in json.loads(row[0]).items() if k in allowed})
+                    for row in db.execute("SELECT body FROM resources")]
 
     def put(self, key: str, body) -> None:
         """事务保存插件运行状态。"""

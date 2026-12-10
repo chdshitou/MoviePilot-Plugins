@@ -2,7 +2,7 @@
 
 独立插件 `HotResourceDigest`，默认将用户选择的站点合并为电影、电视剧两个作品榜。只消费 MoviePilot 已有站点缓存，不额外抓取站点列表。
 
-当前版本：`0.1.0`，开发测试版。发布仓库：https://github.com/chdshitou/MoviePilot-Plugins 。真实宿主与通知渠道仍需联调。
+当前版本：`0.2.0`，开发测试版。发布仓库：https://github.com/chdshitou/MoviePilot-Plugins 。真实宿主与通知渠道仍需联调。
 
 ## 已实现
 

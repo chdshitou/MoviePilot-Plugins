@@ -39,11 +39,18 @@ def form(sites: list[dict]):
     field("schedule_mode", "推送方式", "VSelect", [dict(title="指定时间 / Cron", value="cron"), dict(title="固定间隔", value="interval")])
     field("cron", "Cron 表达式", hint="每天 20:00：0 20 * * *；每周一 09:00：0 9 * * mon。使用宿主时区。")
     field("interval_hours", "推送间隔（小时）", type="number")
-    field("page_size", "每页作品数量", type="number", hint="1～8，默认 5；同时受渠道消息长度限制。")
+    field("page_size", "每条卡片展示作品数", type="number", hint="1～8，默认 5（与 2.35:1 海报横幅最佳匹配）。")
+    field("max_messages", "单次推送最多消息条数", type="number", hint="1～10，默认 2（电影/剧集各 1 条）；设为 1 时合并为单条总榜。")
     field("changed_only", "榜单及展示版本未变化时不推送", "VSwitch")
+    field("hide_existing", "过滤已入库或已订阅作品", "VSwitch", hint="开启后自动跳过媒体库中已存在或已订阅的作品。")
     for key, label in (("peers", "下载中人数"), ("seeders", "做种人数"), ("grabs", "累计完成次数"), ("freshness", "发布时间")):
         field(f"weight_{key}", f"活跃度权重：{label}", type="number")
     field("half_life", "新鲜度减半时间（小时）", type="number")
+    field("year_decay", "启用发行年份衰减", "VSwitch", hint="抑制多年前老片因单站洗版霸榜；高分经典 4K 洗版保留加权。")
+    field("cross_site_boost", "跨站共识加分", type="number", hint="0～100，默认 15；多站同时发布的作品优先上榜。")
+    field("rating_weight", "外部评分权重", type="number", hint="0～100，默认 20；结合豆瓣/TMDB 评分提升高口碑作品排名。")
+    field("min_rating", "最低评分过滤", type="number", hint="0～10，默认 0（不过滤）；例如设 6.0 过滤低分片。")
+    field("min_sites", "最低跨站数", type="number", hint="1～20，默认 1；设 2 可过滤仅在单个站点发布的冷门资源。")
     field("preferences", "版本优选顺序", "VSelect", [dict(title=t, value=v) for t, v in (
         ("活跃度（榜单得分）", "activity"), ("质量", "quality"), ("分辨率", "resolution"),
         ("特效", "effect"), ("字幕", "subtitle"), ("制作组", "group"), ("站点", "site"),

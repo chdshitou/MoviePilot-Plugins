@@ -115,3 +115,34 @@ def test_long_windows_expand_retention_and_form_parses():
     assert cfg.retention_days == 10 and cfg.sites == [1, 2]
     assert cfg.orders["subtitle"] == ["中英", "中字"]
     assert timestamp("bad") is None
+
+
+def test_year_decay_demotes_old_remasters_below_new_releases(resource):
+    old_movie = resource("old", media_id="old1", year="1998", peers=120, seeders=120, grabs=100, rating=7.2)
+    new_movie = resource("new", media_id="new1", year="2026", peers=80, seeders=80, grabs=60, rating=7.5)
+    entries = rank([old_movie, new_movie], Config(sites=[1]), NOW)[0]["entries"]
+    assert entries[0]["selected"]["id"] == "new"
+    assert entries[1]["selected"]["id"] == "old"
+
+
+def test_classic_4k_remaster_gets_badge_and_cross_site_boost_works(resource):
+    classic = resource("classic", media_id="c1", year="1999", resolution="2160p", effect="HDR10", rating=8.8)
+    multi_a = resource("m1", media_id="m1", site=1, year="2026", peers=50, seeders=50, grabs=50)
+    multi_b = resource("m2", media_id="m1", site=2, site_name="站点 B", year="2026", peers=40, seeders=40, grabs=40)
+    multi_c = resource("m3", media_id="m1", site=3, site_name="站点 C", year="2026", peers=30, seeders=30, grabs=30)
+    single = resource("s1", media_id="s1", site=1, year="2026", peers=60, seeders=60, grabs=60)
+    entries = rank([classic, multi_a, multi_b, multi_c, single], Config(sites=[1, 2, 3]), NOW)[0]["entries"]
+    assert entries[0]["selected"]["media_id"] == "m1"
+    assert entries[0]["site_count"] == 3 and entries[0]["badge"] == "3站热种"
+    classic_entry = next(e for e in entries if e["selected"]["media_id"] == "c1")
+    assert classic_entry["badge"] == "经典洗版"
+
+
+def test_min_rating_and_min_sites_filters(resource):
+    low = resource("low", media_id="low", site=1, rating=4.5)
+    high_single = resource("hs", media_id="hs", site=1, rating=8.2)
+    high_multi_1 = resource("hm1", media_id="hm", site=1, rating=8.0)
+    high_multi_2 = resource("hm2", media_id="hm", site=2, rating=8.0)
+    cfg = Config(sites=[1, 2], min_rating=6.0, min_sites=2)
+    entries = rank([low, high_single, high_multi_1, high_multi_2], cfg, NOW)[0]["entries"]
+    assert len(entries) == 1 and entries[0]["selected"]["media_id"] == "hm"

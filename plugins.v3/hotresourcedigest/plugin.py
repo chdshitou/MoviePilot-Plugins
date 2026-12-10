@@ -37,7 +37,7 @@ class HotResourceDigest(PluginBase):
     plugin_name = "资源榜单"
     plugin_desc = "复用站点缓存生成作品榜，支持版本优选、海报拼图、详情与订阅。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "0.1.0"
+    plugin_version = "0.2.0"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "hotresourcedigest_"
@@ -194,6 +194,16 @@ class HotResourceDigest(PluginBase):
         """计算并归档无副作用预览；旧消息始终绑定该期固定版本。"""
         now = time.time()
         boards = rank(self.store.resources(), self.cfg, now)
+        if self.cfg.hide_existing and hasattr(self.host, "media_status"):
+            for board in boards:
+                kept = []
+                for entry in board["entries"]:
+                    if self.host.media_status(entry["selected"]) in ("library", "subscribed"):
+                        continue
+                    kept.append(entry)
+                for n, entry in enumerate(kept, 1):
+                    entry["rank"] = n
+                board["entries"] = kept
         batch = dict(id=secrets.token_hex(6), created=now, expires=int(now + self.cfg.link_days * 86400),
                      window_hours=self.cfg.window_hours, scope=self.cfg.scope, boards=boards, assets=[])
         self.store.save_batch(batch)
@@ -237,37 +247,61 @@ class HotResourceDigest(PluginBase):
             subscriptions = self.auto_subscribe(batch) if self.cfg.auto_subscribe else []
             maker = PosterMaker(Path(self.get_data_path()) / "posters", self.host.download_image, self.cfg.font_path)
             pages = []
-            for board_index, board in enumerate(batch["boards"]):
-                start = 0
-                while start < len(board["entries"]):
-                    if self._stopped:
-                        raise RuntimeError("插件已停止")
-                    entries = board["entries"][start:start + self.cfg.page_size]
-                    # 对未知或后续新增渠道使用保守正文预算；不删除作品或静默截断。
-                    while len(entries) > 1 and len(self.message(batch, entries)[0].encode("utf-8")) > 2300:
-                        entries = entries[:-1]
-                    for entry in entries:
-                        if not entry["selected"].get("poster"):
-                            try:
-                                entry["selected"].update(self.host.details(entry["selected"]))
-                            except Exception:
-                                logger.info("作品海报补充失败，保留标题占位")
-                    asset = f"{batch['id']}-{board_index}-{start}.jpg"
-                    maker.compose(entries, board["title"], Path(self.get_data_path()) / "collages" / asset)
-                    batch["assets"].append(asset)
-                    image = self.base_url() + self.api_path() + "/image?" + urlencode(dict(
-                        batch=batch["id"], token=self.ticket(batch), asset=asset))
-                    # 图片链接必须在提交通知之前可读取。
-                    self._update_batch(batch)
-                    text, buttons = self.message(batch, entries)
-                    title = f"{board['title']} · {start + 1}—{start + len(entries)}"
-                    self.post_message(mtype=MessageType.Plugin, title=title, text=text, image=image,
-                                      link=self.link(batch), buttons=buttons)
-                    pages.append(dict(title=title, status="submitted"))
-                    self.store.put(key, dict(status="running", pages=pages, batch=batch["id"]))
-                    start += len(entries)
+            non_empty = [b for b in batch["boards"] if b["entries"]]
+            cards: list[tuple[str, list[dict], int]] = []
+            if self.cfg.max_messages == 1 and len(non_empty) > 1:
+                # 单条总榜模式：按配额合并各榜头部作品，严格控制在 1 条推送内。
+                merged: list[dict] = []
+                total_works = sum(len(b["entries"]) for b in non_empty)
+                per_board = max(1, self.cfg.page_size // len(non_empty))
+                for board in non_empty:
+                    merged.extend(board["entries"][:per_board])
+                if len(merged) < self.cfg.page_size:
+                    seen_ids = {e["work_id"] for e in merged}
+                    for board in non_empty:
+                        for entry in board["entries"]:
+                            if len(merged) >= self.cfg.page_size:
+                                break
+                            if entry["work_id"] not in seen_ids:
+                                merged.append(entry)
+                                seen_ids.add(entry["work_id"])
+                cards.append(("今日影视热榜精选", merged[:self.cfg.page_size], total_works))
+            else:
+                for board in non_empty[:self.cfg.max_messages]:
+                    featured = board["entries"][:self.cfg.page_size]
+                    cards.append((board["title"], featured, len(board["entries"])))
+
+            for card_index, (card_title, entries, total_count) in enumerate(cards):
+                if self._stopped:
+                    raise RuntimeError("插件已停止")
+                for entry in entries:
+                    if not entry["selected"].get("poster") or not entry["selected"].get("rating"):
+                        try:
+                            details = self.host.details(entry["selected"])
+                            if details.get("poster") and not entry["selected"].get("poster"):
+                                entry["selected"]["poster"] = details["poster"]
+                            if details.get("rating") and not entry["selected"].get("rating"):
+                                entry["selected"]["rating"] = round(float(details["rating"]), 1)
+                            if details.get("overview") and not entry["selected"].get("overview"):
+                                entry["selected"]["overview"] = details["overview"]
+                        except Exception:
+                            logger.info("作品详情补充失败，保留现有信息")
+                asset = f"{batch['id']}-{card_index}.jpg"
+                subtitle = f"近 {self.cfg.window_hours}h · Top {len(entries)}"
+                maker.compose(entries, card_title, Path(self.get_data_path()) / "collages" / asset, subtitle=subtitle)
+                batch["assets"].append(asset)
+                image = self.base_url() + self.api_path() + "/image?" + urlencode(dict(
+                    batch=batch["id"], token=self.ticket(batch), asset=asset))
+                # 图片链接必须在提交通知之前可读取。
+                self._update_batch(batch)
+                text, buttons = self.message(batch, entries, total_count=total_count)
+                title = f"{card_title} · Top {len(entries)}"
+                self.post_message(mtype=MessageType.Plugin, title=title, text=text, image=image,
+                                  link=self.link(batch), buttons=buttons)
+                pages.append(dict(title=title, status="submitted"))
+                self.store.put(key, dict(status="running", pages=pages, batch=batch["id"]))
             result = dict(status="submitted" if pages else "empty", pages=pages, batch=batch["id"],
-                          subscriptions=subscriptions, message=f"已提交 {len(pages)} 页图文通知" if pages else "暂无符合条件的作品")
+                          subscriptions=subscriptions, message=f"已提交 {len(pages)} 条图文通知" if pages else "暂无符合条件的作品")
             self.store.put(key, result)
             self.store.put("last_run", dict(at=time.time(), **result))
             self.store.put("last_signature", signature)
@@ -284,15 +318,25 @@ class HotResourceDigest(PluginBase):
         with self.store.connection() as db:
             db.execute("UPDATE batches SET body=? WHERE id=?", (json.dumps(batch, ensure_ascii=False), batch["id"]))
 
-    def message(self, batch: dict, entries: list[dict]) -> tuple[str, list]:
-        """使用跨渠道安全的文字和 URL，原生按钮作为额外操作入口。"""
-        lines = [f"统计最近 {self.cfg.window_hours} 小时发布的已缓存资源", ""]
+    def message(self, batch: dict, entries: list[dict], total_count: int = 0) -> tuple[str, list]:
+        """生成无裸链接的极简高密度卡片摘要，完整详情与订阅由卡片链接承接。"""
+        lines = []
         buttons = []
         for entry in entries:
             r = entry["selected"]
-            lines.extend([f"{entry['rank']}. {r['display_title']}", r["labels"],
-                          "查看详情：" + self.link(batch, entry["work_id"]),
-                          "订阅：" + self.link(batch, entry["work_id"], "subscribe"), ""])
+            headline = f"{entry['rank']}. {r['display_title']}"
+            extras = []
+            if r.get("rating"):
+                extras.append(f"★{float(r['rating']):.1f}")
+            if entry.get("site_count", 1) >= 2:
+                extras.append(f"{entry['site_count']}站")
+            if entry.get("badge"):
+                extras.append(entry["badge"])
+            if extras:
+                headline += " · " + " · ".join(extras)
+            lines.append(headline)
+            if r.get("labels"):
+                lines.append(r["labels"])
             row = []
             for action, label in (("d", f"{entry['rank']} 详情"), ("s", f"{entry['rank']} 订阅")):
                 if self.cfg.callback_users:
@@ -300,7 +344,11 @@ class HotResourceDigest(PluginBase):
                 else:
                     row.append(dict(text=label, url=self.link(batch, entry["work_id"], "subscribe" if action == "s" else "")))
             buttons.append(row)
-        lines.append("完整榜单：" + self.link(batch))
+        remaining = max(0, total_count - len(entries))
+        if remaining:
+            lines.append(f"还有 {remaining} 部，点击卡片查看完整海报墙与一键订阅 ›")
+        else:
+            lines.append("点击卡片查看海报墙、简介与一键订阅 ›")
         return "\n".join(lines), buttons
 
     def entry(self, batch: dict, work: str) -> dict:

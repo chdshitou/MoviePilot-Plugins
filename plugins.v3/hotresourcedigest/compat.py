@@ -107,6 +107,32 @@ class Host:
         result = query.list_subscriptions(filters=filters, page={"page": 1, "count": 1})
         return result.items[0] if result.items else None
 
+    def media_status(self, resource: dict) -> str:
+        """查询作品是否已订阅或已完整入库，无法确认时返回空字符串。"""
+        if not resource.get("source") or not resource.get("media_id"):
+            return ""
+        if resource.get("kind") == "tv" and resource.get("season") is None:
+            return ""
+        try:
+            if self.existing_subscription(resource):
+                return "subscribed"
+            media = self.recognize(resource)
+            if not media:
+                return ""
+            chain = symbol(("app.chain.media",), "MediaChain")()
+            exists = chain.media_exists(mediainfo=media)
+            if not exists:
+                return ""
+            if resource.get("kind") == "movie":
+                return "library"
+            expected = (value(media, "seasons", {}) or {}).get(resource["season"], [])
+            actual = (value(exists, "seasons", {}) or {}).get(resource["season"], [])
+            if expected and set(expected).issubset(set(actual)):
+                return "library"
+        except Exception:
+            return ""
+        return ""
+
     def subscribe(self, resource: dict) -> dict:
         """沿用系统站点及质量规则创建订阅，并跳过已确认满足的媒体。"""
         if not resource["source"] or not resource["media_id"]:

@@ -96,9 +96,42 @@ def test_push_submits_collage_and_has_fixed_identity_links(plugin, resource):
     batch = plugin.store.batch(result["batch"], time.time())
     file = plugin.get_data_path() / "collages" / batch["assets"][0]
     with Image.open(file) as collage:
-        assert collage.width >= 288 and collage.height > 400
+        assert collage.width == 1175 and collage.height == 500
+    assert "https://" not in message["text"]
+    assert "token=" in message["link"]
     assert plugin.push("scheduled:test")["status"] == "duplicate"
     assert len(plugin.messages) == 1
+
+
+def test_max_messages_limits_output_and_merges_when_set_to_one(plugin, resource):
+    now = time.time()
+    rows = [
+        resource("m1", kind="movie", media_id="m1", published=now - 600),
+        resource("m2", kind="movie", media_id="m2", published=now - 500),
+        resource("t1", kind="tv", media_id="t1", season=1, published=now - 400),
+        resource("t2", kind="tv", media_id="t2", season=1, published=now - 300),
+    ]
+    plugin.store.save_resources(rows, now, 7)
+    plugin.cfg.max_messages = 1
+    plugin.cfg.page_size = 4
+    result = plugin.push("scheduled:single")
+    assert result["status"] == "submitted" and len(plugin.messages) == 1
+    assert "今日影视热榜精选" in plugin.messages[0]["title"]
+    assert "https://" not in plugin.messages[0]["text"]
+
+
+def test_hide_existing_filters_library_and_subscribed(plugin, resource):
+    now = time.time()
+    rows = [
+        resource("keep", media_id="100", published=now - 600),
+        resource("skip", media_id="200", published=now - 500),
+    ]
+    plugin.store.save_resources(rows, now, 7)
+    plugin.host.media_status = lambda r: "library" if r["media_id"] == "200" else ""
+    plugin.cfg.hide_existing = True
+    batch = plugin.build_batch()
+    entries = batch["boards"][0]["entries"]
+    assert len(entries) == 1 and entries[0]["selected"]["media_id"] == "100"
 
 
 def test_push_failure_is_not_recorded_as_delivered_or_retried(plugin, resource):

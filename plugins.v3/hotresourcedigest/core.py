@@ -80,8 +80,15 @@ class Config:
     interval_hours: int = 24
     sample_minutes: int = 30
     page_size: int = 5
+    max_messages: int = 2
     weights: dict[str, float] = field(default_factory=lambda: dict(peers=30, seeders=30, grabs=20, freshness=20))
     half_life: int = 24
+    year_decay: bool = True
+    cross_site_boost: float = 15.0
+    rating_weight: float = 20.0
+    min_rating: float = 0.0
+    min_sites: int = 1
+    hide_existing: bool = False
     preferences: list[str] = field(default_factory=lambda: ["activity"])
     orders: dict[str, list[str]] = field(default_factory=lambda: {
         "quality": ["Remux", "BluRay", "WEB-DL", "WEBRip"],
@@ -108,16 +115,22 @@ class Config:
         for item in fields(cls):
             if item.name in raw:
                 setattr(result, item.name, raw[item.name])
-        for key in ("enabled", "auto_subscribe", "auto_movie", "auto_tv", "changed_only"):
+        for key in ("enabled", "auto_subscribe", "auto_movie", "auto_tv", "changed_only", "year_decay", "hide_existing"):
             v = getattr(result, key)
             if not isinstance(v, bool):
                 raise ValueError(f"{key} 必须是开关值")
         for key, lo, hi in (("movie_limit", 1, 100), ("tv_limit", 1, 100), ("window_hours", 1, 720),
                             ("retention_days", 1, 30), ("interval_hours", 1, 720), ("sample_minutes", 5, 1440),
-                            ("page_size", 1, 8), ("half_life", 1, 720), ("auto_top", 1, 100),
+                            ("page_size", 1, 8), ("max_messages", 1, 10), ("half_life", 1, 720),
+                            ("min_sites", 1, 20), ("auto_top", 1, 100),
                             ("auto_limit", 1, 100), ("link_days", 1, 30)):
             v = int(getattr(result, key))
             if not lo <= v <= hi:
+                raise ValueError(f"{key} 应在 {lo}～{hi} 之间")
+            setattr(result, key, v)
+        for key, lo, hi in (("cross_site_boost", 0.0, 100.0), ("rating_weight", 0.0, 100.0), ("min_rating", 0.0, 10.0)):
+            v = float(getattr(result, key))
+            if not math.isfinite(v) or not lo <= v <= hi:
                 raise ValueError(f"{key} 应在 {lo}～{hi} 之间")
             setattr(result, key, v)
         result.retention_days = max(result.retention_days, math.ceil(result.window_hours / 24))
@@ -187,6 +200,9 @@ class Resource:
     page_url: str = ""
     poster: str = ""
     overview: str = ""
+    rating: Optional[float] = None
+    popularity: Optional[float] = None
+    vote_count: Optional[int] = None
     size: float = 0
     score: float = 0
 
@@ -249,6 +265,16 @@ def normalize(context: Any, domain: str, source: str, now: float, tz: Any) -> Op
     # 副标题 description 是资源说明，不能直接当作字幕标签。
     subtitles = [str(t) for t in labels if re.search(r"字幕|中字|中英|简中|繁中|CHS|CHT|字幕组", str(t), re.I)]
     source = value(context, "resource_source") or source
+    raw_rating = value(media, "vote_average")
+    try:
+        parsed_rating = float(raw_rating) if raw_rating is not None and float(raw_rating) > 0 else None
+    except (TypeError, ValueError):
+        parsed_rating = None
+    raw_pop = value(media, "popularity")
+    try:
+        parsed_pop = float(raw_pop) if raw_pop is not None and float(raw_pop) > 0 else None
+    except (TypeError, ValueError):
+        parsed_pop = None
     return Resource(
         id=stable_id(f"{site}:{identity}"), site=site, site_name=str(value(torrent, "site_name") or domain),
         kind=kind, title=str(value(media, "title") or value(meta, "name") or value(torrent, "title")),
@@ -259,7 +285,8 @@ def normalize(context: Any, domain: str, source: str, now: float, tz: Any) -> Op
         quality=str(value(meta, "resource_type") or ""), resolution=str(value(meta, "resource_pix") or ""),
         effect=str(value(meta, "resource_effect") or ""), group=str(value(meta, "resource_team") or ""),
         subtitle=" / ".join(subtitles), page_url=page, poster=safe_url(value(media, "poster_path")),
-        overview=str(value(media, "overview") or ""), size=float(value(torrent, "size") or 0))
+        overview=str(value(media, "overview") or ""), rating=parsed_rating, popularity=parsed_pop,
+        vote_count=number(value(media, "vote_count")), size=float(value(torrent, "size") or 0))
 
 
 def score_resources(resources: list[Resource], cfg: Config, now: float) -> list[str]:
@@ -305,6 +332,58 @@ def preference_key(r: Resource, cfg: Config) -> tuple:
     return (*result, -r.score, -(r.seeders or 0), -(r.published or 0), r.id)
 
 
+def _is_high_spec(versions: list[Resource]) -> bool:
+    """判断作品是否存在 4K / Remux / HDR / DoVi 洗版级资源。"""
+    for r in versions:
+        if any(tag in f"{r.resolution} {r.quality} {r.effect}".casefold()
+               for tag in ("2160p", "4k", "remux", "dovi", "dolby", "hdr")):
+            return True
+    return False
+
+
+def _work_rating(versions: list[Resource]) -> Optional[float]:
+    """取作品版本中最高的有效外部评分。"""
+    ratings = [r.rating for r in versions if r.rating is not None and r.rating > 0]
+    return round(max(ratings), 1) if ratings else None
+
+
+def _year_factor(versions: list[Resource], cfg: Config, now: float, rating: Optional[float]) -> tuple[float, str]:
+    """按作品发行年份计算时效衰减；高分经典 4K 洗版保留适度权重。"""
+    if not cfg.year_decay:
+        return 1.0, ""
+    current_year = datetime.fromtimestamp(now, timezone.utc).year
+    years = [int(r.year) for r in versions if re.fullmatch(r"\d{4}", str(r.year or "").strip())]
+    if not years:
+        return 0.85, ""
+    age = max(0, current_year - max(years))
+    if age <= 1:
+        return 1.0, ""
+    if age <= 3:
+        return 0.80, ""
+    if age <= 8:
+        return 0.55, ""
+    if rating is not None and rating >= 8.2 and _is_high_spec(versions):
+        return 0.70, "经典洗版"
+    return 0.30, ""
+
+
+def work_rank_score(versions: list[Resource], cfg: Config, now: float) -> tuple[float, int, Optional[float], str]:
+    """综合单种最高活跃度、跨站共识、外部口碑与发行年份衰减计算作品排名分。"""
+    base = max(r.score for r in versions)
+    site_count = len({r.site for r in versions})
+    rating = _work_rating(versions)
+    # 跨站共识加分：多站同发的新热片显著高于单站洗版资源。
+    consensus = cfg.cross_site_boost * math.log2(site_count) if site_count > 1 and cfg.cross_site_boost > 0 else 0.0
+    # 外部口碑分：高于 6.0 加分，低于 6.0 轻微扣分；无评分时不扣分。
+    rating_bonus = 0.0
+    if rating is not None and cfg.rating_weight > 0:
+        rating_bonus = cfg.rating_weight * ((rating - 6.0) / 4.0)
+    factor, badge = _year_factor(versions, cfg, now, rating)
+    if not badge and site_count >= 3:
+        badge = f"{site_count}站热种"
+    return (base + consensus + rating_bonus) * factor, site_count, rating, badge
+
+
 def rank(resources: list[Resource], cfg: Config, now: float) -> list[dict]:
     """按站点范围与媒体类型构建作品榜，展示版本不改变作品排名。"""
     candidates = [r for r in resources if r.site in cfg.sites and r.published is not None
@@ -321,12 +400,25 @@ def rank(resources: list[Resource], cfg: Config, now: float) -> list[dict]:
             groups: dict[str, list[Resource]] = {}
             for r in pool:
                 groups.setdefault(r.work_id, []).append(r)
-            ordered = sorted(groups.items(), key=lambda p: (-max(r.score for r in p[1]), p[0]))[:limit]
+            scored: list[tuple[float, str, list[Resource], int, Optional[float], str]] = []
+            for work, versions in groups.items():
+                work_score, site_count, rating, badge = work_rank_score(versions, cfg, now)
+                if site_count < cfg.min_sites:
+                    continue
+                if cfg.min_rating > 0 and rating is not None and rating < cfg.min_rating:
+                    continue
+                scored.append((work_score, work, versions, site_count, rating, badge))
+            scored.sort(key=lambda item: (-item[0], item[1]))
             entries = []
-            for n, (work, versions) in enumerate(ordered, 1):
+            for n, (_, work, versions, site_count, rating, badge) in enumerate(scored[:limit], 1):
                 versions.sort(key=lambda r: preference_key(r, cfg))
-                entries.append(dict(rank=n, work_id=work, selected=versions[0].public(),
-                                    versions=[r.public() for r in versions[:100]], version_count=len(versions)))
+                selected = versions[0].public()
+                if rating is not None and not selected.get("rating"):
+                    selected["rating"] = rating
+                entries.append(dict(rank=n, work_id=work, selected=selected,
+                                    versions=[r.public() for r in versions[:100]], version_count=len(versions),
+                                    site_count=site_count, sites=sorted({r.site_name for r in versions}),
+                                    badge=badge))
             boards.append(dict(kind=kind, site=site, title=("综合" if site is None else
                 next((r.site_name for r in scope), f"站点 {site}")) + ("电影榜" if kind == "movie" else "电视剧榜"),
                 metrics=metrics, entries=entries))
