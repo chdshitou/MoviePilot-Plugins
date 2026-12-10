@@ -23,21 +23,26 @@ def verify(secret: str, batch: str, token: str, now: float) -> bool:
         return False
 
 
-def public_image_url(url: str) -> bool:
-    """只允许固定媒体海报服务，防止标题或缓存注入任意网络请求。"""
+def public_image_url(url: str, extra_hosts: tuple[str, ...] = ()) -> bool:
+    """只允许固定媒体海报服务及宿主配置的 TMDB 图片域名，防止注入任意网络请求。"""
     try:
         parsed = urlsplit(url)
-        return parsed.scheme == "https" and parsed.hostname in {
+        allowed = {
             "image.tmdb.org", "img1.doubanio.com", "img2.doubanio.com", "img3.doubanio.com",
-            "img9.doubanio.com", "lain.bgm.tv", "s4.anilist.co"} and not parsed.username and parsed.port in (None, 443)
+            "img9.doubanio.com", "lain.bgm.tv", "s4.anilist.co",
+            *(h.strip().lower() for h in extra_hosts if h and h.strip()),
+        }
+        return parsed.scheme == "https" and (parsed.hostname or "").lower() in allowed and not parsed.username and parsed.port in (None, 443)
     except ValueError:
         return False
 
 
-def resolve_public(url: str) -> bool:
-    """下载前拒绝解析到本机、私网或保留地址的海报域名。"""
-    if not public_image_url(url):
+def resolve_public(url: str, extra_hosts: tuple[str, ...] = (), allow_proxy_dns: bool = False) -> bool:
+    """下载前校验海报域名；未启用代理时拒绝解析到本机、私网或保留地址。"""
+    if not public_image_url(url, extra_hosts=extra_hosts):
         return False
+    if allow_proxy_dns:
+        return True
     try:
         addresses = socket.getaddrinfo(urlsplit(url).hostname, 443, type=socket.SOCK_STREAM)
         return bool(addresses) and all(ipaddress.ip_address(item[4][0]).is_global for item in addresses)

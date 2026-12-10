@@ -5,13 +5,22 @@ import hashlib
 import io
 import logging
 import os
+import subprocess
 from pathlib import Path
+from typing import Optional
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .security import resolve_public
 
 logger = logging.getLogger(__name__)
+
+CJK_FONT_URLS = (
+    "https://cdn.jsdelivr.net/gh/notofonts/noto-cjk@main/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf",
+    "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf",
+)
+CJK_KEYWORDS = ("noto", "cjk", "wqy", "wenquanyi", "sourcehan", "droidsansfallback",
+                "pingfang", "heiti", "simhei", "simsun", "msyh", "hans", "sc", "zh")
 
 # 无海报时使用的影院感渐变色板（起止 RGB），彻底告别单调灰底占位框。
 FALLBACK_PALETTES = (
@@ -22,16 +31,58 @@ FALLBACK_PALETTES = (
     ((35, 37, 74), (138, 76, 128)),
 )
 
+_CACHED_CJK_FONT: Optional[str] = None
+
+
+def _discover_cjk_font() -> str:
+    """在系统常见目录与 fontconfig 中查找真正支持中文的字体，避免被 DejaVuSans 误抢占。"""
+    global _CACHED_CJK_FONT
+    if _CACHED_CJK_FONT and os.path.isfile(_CACHED_CJK_FONT):
+        return _CACHED_CJK_FONT
+    direct = (
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    )
+    for path in direct:
+        if os.path.isfile(path):
+            _CACHED_CJK_FONT = path
+            return path
+    try:
+        out = subprocess.check_output(["fc-list", ":lang=zh", "-f", "%{file}\n"], timeout=3, stderr=subprocess.DEVNULL)
+        for line in out.decode("utf-8", errors="ignore").splitlines():
+            candidate = line.strip()
+            if candidate and os.path.isfile(candidate):
+                _CACHED_CJK_FONT = candidate
+                return candidate
+    except Exception:
+        pass
+    for root in ("/usr/share/fonts", "/usr/local/share/fonts", "/config/fonts"):
+        if not os.path.isdir(root):
+            continue
+        for dirpath, _, filenames in os.walk(root):
+            for name in filenames:
+                low = name.lower()
+                if low.endswith((".ttf", ".ttc", ".otf")) and any(k in low for k in CJK_KEYWORDS):
+                    candidate = os.path.join(dirpath, name)
+                    _CACHED_CJK_FONT = candidate
+                    return candidate
+    return ""
+
 
 def font(size: int, configured: str = ""):
-    """优先使用用户字体及 MoviePilot 镜像常见中文字体。"""
-    paths = [configured, "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-             "/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Medium.ttc"]
-    for path in paths:
+    """优先使用用户字体及真实中文字体，最后才回退到拉丁字体。"""
+    for path in (configured, _discover_cjk_font(), "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
         if path and os.path.isfile(path):
-            return ImageFont.truetype(path, size)
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
     return ImageFont.load_default()
 
 
@@ -102,21 +153,52 @@ def _round_corners(img: Image.Image, radius: int) -> Image.Image:
 class PosterMaker:
     """限量下载并缓存海报，输出 2.35:1 暗黑影院风横幅拼图。"""
 
-    def __init__(self, directory: Path, downloader, font_path: str = ""):
+    def __init__(self, directory: Path, downloader, font_path: str = "",
+                 image_domain: str = "image.tmdb.org", allow_proxy_dns: bool = False, font_downloader=None):
         """注入下载边界，测试时不会访问网络。"""
         self.directory, self.download, self.font_path = directory, downloader, font_path
+        self.image_domain = image_domain or "image.tmdb.org"
+        self.allow_proxy_dns = allow_proxy_dns
+        self.font_downloader = font_downloader
         directory.mkdir(parents=True, exist_ok=True)
+        self._ensure_font()
+
+    def _ensure_font(self):
+        """若容器内无可用中文字体，自动缓存一份 NotoSansSC 字体以彻底消除豆腐块。"""
+        if self.font_path and os.path.isfile(self.font_path):
+            return
+        if _discover_cjk_font():
+            return
+        cached = self.directory / "NotoSansSC-Regular.otf"
+        if cached.is_file() and cached.stat().st_size > 100_000:
+            self.font_path = str(cached)
+            return
+        if not self.font_downloader:
+            return
+        for url in CJK_FONT_URLS:
+            try:
+                data = self.font_downloader(url)
+                if data and len(data) > 100_000:
+                    cached.write_bytes(data)
+                    self.font_path = str(cached)
+                    return
+            except Exception:
+                continue
 
     def image(self, url: str):
         """返回经过大小及解码限制的海报，失败则返回 None。"""
         if not url:
             return None
+        if url.startswith("/"):
+            url = f"https://{self.image_domain}/t/p/w500{url}"
         target = self.directory / (hashlib.sha256(url.encode()).hexdigest() + ".jpg")
         try:
             if target.exists():
                 with Image.open(target) as image:
                     return image.convert("RGB")
-            if not resolve_public(url):
+            extra = (self.image_domain,) if self.image_domain else ()
+            if not resolve_public(url, extra_hosts=extra, allow_proxy_dns=self.allow_proxy_dns):
+                logger.info(f"海报地址未通过安全校验：{url}")
                 return None
             data = self.download(url)
             if not data or len(data) > 5 * 1024 * 1024:

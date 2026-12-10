@@ -56,22 +56,64 @@ class Host:
         domain = getattr(settings, "MP_DOMAIN", "")
         return safe_url(domain("") if callable(domain) else domain).rstrip("/")
 
+    def image_domain(self) -> str:
+        """读取宿主配置的 TMDB 图片域名，默认 image.tmdb.org。"""
+        domain = str(getattr(settings, "TMDB_IMAGE_DOMAIN", "") or "image.tmdb.org").strip()
+        domain = domain.removeprefix("https://").removeprefix("http://").strip("/")
+        return domain or "image.tmdb.org"
+
+    def has_proxy(self) -> bool:
+        """判断宿主是否配置了网络代理。"""
+        return bool(getattr(settings, "PROXY", None))
+
     def download_image(self, url: str) -> bytes:
-        """使用宿主网络配置下载有限大小的海报，拒绝重定向。"""
+        """使用宿主网络与代理配置下载有限大小的海报，兼容豆瓣防盗链与重定向。"""
         request = symbol(("app.sdk.network", "app.utils.http"), "RequestUtils")
-        response = request(timeout=10).get_res(url=url, allow_redirects=False, stream=True)
+        headers = {}
+        if "doubanio.com" in url:
+            headers["Referer"] = "https://movie.douban.com/"
+        proxies = getattr(settings, "PROXY", None)
+        ua = getattr(settings, "USER_AGENT", None)
+        kwargs = dict(timeout=12, headers=headers or None)
+        if proxies:
+            kwargs["proxies"] = proxies
+        if ua:
+            kwargs["ua"] = ua
+        response = request(**kwargs).get_res(url=url, allow_redirects=True, stream=True)
         if response is None:
             return b""
         try:
             if response.status_code != 200:
                 return b""
             content_type = str(response.headers.get("Content-Type", ""))
-            if not content_type.startswith("image/"):
+            if content_type and not content_type.startswith("image/") and "octet-stream" not in content_type:
                 return b""
             result = bytearray()
             for part in response.iter_content(chunk_size=65536):
                 result.extend(part)
                 if len(result) > 5 * 1024 * 1024:
+                    return b""
+            return bytes(result)
+        finally:
+            response.close()
+
+    def download_font(self, url: str) -> bytes:
+        """在容器缺少中文字体时，通过宿主网络配置下载一次开源中文字体缓存。"""
+        request = symbol(("app.sdk.network", "app.utils.http"), "RequestUtils")
+        proxies = getattr(settings, "PROXY", None)
+        kwargs = dict(timeout=25)
+        if proxies:
+            kwargs["proxies"] = proxies
+        response = request(**kwargs).get_res(url=url, allow_redirects=True, stream=True)
+        if response is None:
+            return b""
+        try:
+            if response.status_code != 200:
+                return b""
+            result = bytearray()
+            for part in response.iter_content(chunk_size=65536):
+                result.extend(part)
+                if len(result) > 25 * 1024 * 1024:
                     return b""
             return bytes(result)
         finally:
@@ -92,7 +134,17 @@ class Host:
             return {}
         actors = value(media, "actors", []) or []
         directors = value(media, "directors", []) or []
-        return dict(overview=str(value(media, "overview") or ""), poster=safe_url(value(media, "poster_path")),
+        raw_poster = ""
+        if hasattr(media, "get_poster_image") and callable(media.get_poster_image):
+            try:
+                raw_poster = media.get_poster_image() or ""
+            except Exception:
+                raw_poster = ""
+        if not raw_poster:
+            raw_poster = str(value(media, "poster_path") or "")
+        if raw_poster.startswith("/"):
+            raw_poster = f"https://{self.image_domain()}/t/p/w500{raw_poster}"
+        return dict(overview=str(value(media, "overview") or ""), poster=safe_url(raw_poster),
             rating=value(media, "vote_average"), rating_source=resource["source"],
             actors=[str(value(p, "name", p)) for p in actors[:8]],
             directors=[str(value(p, "name", p)) for p in directors[:4]])

@@ -12,6 +12,14 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 METRICS = ("peers", "seeders", "grabs", "freshness")
 PREFERENCES = ("activity", "quality", "resolution", "effect", "subtitle", "group", "site", "seeders", "peers")
 LABEL_FIELDS = ("quality", "resolution", "effect", "subtitle", "group", "site_name")
+RANK_PRESETS: dict[str, dict[str, Any]] = {
+    "balanced": dict(weights=dict(peers=35.0, seeders=20.0, grabs=15.0, freshness=30.0),
+                     year_decay=True, cross_site_boost=20.0, rating_weight=25.0),
+    "rating": dict(weights=dict(peers=20.0, seeders=20.0, grabs=15.0, freshness=15.0),
+                   year_decay=True, cross_site_boost=15.0, rating_weight=45.0),
+    "fresh": dict(weights=dict(peers=40.0, seeders=10.0, grabs=10.0, freshness=40.0),
+                  year_decay=True, cross_site_boost=25.0, rating_weight=15.0),
+}
 
 
 def value(obj: Any, name: str, default: Any = None) -> Any:
@@ -68,6 +76,7 @@ def words(raw: Any) -> list[str]:
 class Config:
     """插件配置；推送窗口和定时频率互相独立。"""
     enabled: bool = False
+    onlyonce: bool = False
     sites: list[int] = field(default_factory=list)
     scope: str = "combined"
     movie_limit: int = 10
@@ -81,6 +90,7 @@ class Config:
     sample_minutes: int = 30
     page_size: int = 5
     max_messages: int = 2
+    preset: str = "custom"
     weights: dict[str, float] = field(default_factory=lambda: dict(peers=30, seeders=30, grabs=20, freshness=20))
     half_life: int = 24
     year_decay: bool = True
@@ -115,7 +125,7 @@ class Config:
         for item in fields(cls):
             if item.name in raw:
                 setattr(result, item.name, raw[item.name])
-        for key in ("enabled", "auto_subscribe", "auto_movie", "auto_tv", "changed_only", "year_decay", "hide_existing"):
+        for key in ("enabled", "onlyonce", "auto_subscribe", "auto_movie", "auto_tv", "changed_only", "year_decay", "hide_existing"):
             v = getattr(result, key)
             if not isinstance(v, bool):
                 raise ValueError(f"{key} 必须是开关值")
@@ -139,7 +149,16 @@ class Config:
             raise ValueError("榜单范围或缓存来源无效")
         if result.schedule_mode not in ("cron", "interval"):
             raise ValueError("定时模式无效")
-        result.weights = {m: float(raw.get(f"weight_{m}", result.weights.get(m, 0))) for m in METRICS}
+        if result.preset not in ("custom", *RANK_PRESETS):
+            raise ValueError("榜单权重策略预设无效")
+        if result.preset in RANK_PRESETS:
+            preset_cfg = RANK_PRESETS[result.preset]
+            result.weights = dict(preset_cfg["weights"])
+            result.year_decay = bool(preset_cfg["year_decay"])
+            result.cross_site_boost = float(preset_cfg["cross_site_boost"])
+            result.rating_weight = float(preset_cfg["rating_weight"])
+        else:
+            result.weights = {m: float(raw.get(f"weight_{m}", result.weights.get(m, 0))) for m in METRICS}
         if any(not math.isfinite(w) or w < 0 for w in result.weights.values()) or not sum(result.weights.values()):
             raise ValueError("权重必须是非负数且不能全部为零")
         if isinstance(result.preferences, str):
@@ -232,7 +251,7 @@ class Resource:
         return data
 
 
-def normalize(context: Any, domain: str, source: str, now: float, tz: Any) -> Optional[Resource]:
+def normalize(context: Any, domain: str, source: str, now: float, tz: Any, image_domain: str = "image.tmdb.org") -> Optional[Resource]:
     """复用宿主上下文的识别字段，将资源转为可持久化快照。"""
     torrent, meta, media = (value(context, n) for n in ("torrent_info", "meta_info", "media_info"))
     if not torrent or not value(torrent, "title"):
@@ -275,6 +294,16 @@ def normalize(context: Any, domain: str, source: str, now: float, tz: Any) -> Op
         parsed_pop = float(raw_pop) if raw_pop is not None and float(raw_pop) > 0 else None
     except (TypeError, ValueError):
         parsed_pop = None
+    raw_poster = ""
+    if media is not None and hasattr(media, "get_poster_image") and callable(media.get_poster_image):
+        try:
+            raw_poster = str(media.get_poster_image() or "")
+        except Exception:
+            raw_poster = ""
+    if not raw_poster:
+        raw_poster = str(value(media, "poster_path") or "")
+    if raw_poster.startswith("/"):
+        raw_poster = f"https://{image_domain}/t/p/w500{raw_poster}"
     return Resource(
         id=stable_id(f"{site}:{identity}"), site=site, site_name=str(value(torrent, "site_name") or domain),
         kind=kind, title=str(value(media, "title") or value(meta, "name") or value(torrent, "title")),
@@ -284,7 +313,7 @@ def normalize(context: Any, domain: str, source: str, now: float, tz: Any) -> Op
         **{m: None if source == "rss" else number(value(torrent, m)) for m in ("seeders", "peers", "grabs")},
         quality=str(value(meta, "resource_type") or ""), resolution=str(value(meta, "resource_pix") or ""),
         effect=str(value(meta, "resource_effect") or ""), group=str(value(meta, "resource_team") or ""),
-        subtitle=" / ".join(subtitles), page_url=page, poster=safe_url(value(media, "poster_path")),
+        subtitle=" / ".join(subtitles), page_url=page, poster=safe_url(raw_poster),
         overview=str(value(media, "overview") or ""), rating=parsed_rating, popularity=parsed_pop,
         vote_count=number(value(media, "vote_count")), size=float(value(torrent, "size") or 0))
 

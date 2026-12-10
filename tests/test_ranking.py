@@ -146,3 +146,16 @@ def test_min_rating_and_min_sites_filters(resource):
     cfg = Config(sites=[1, 2], min_rating=6.0, min_sites=2)
     entries = rank([low, high_single, high_multi_1, high_multi_2], cfg, NOW)[0]["entries"]
     assert len(entries) == 1 and entries[0]["selected"]["media_id"] == "hm"
+
+
+def test_rank_presets_and_relative_poster_path():
+    cfg = Config.parse(dict(preset="rating", sites=[1]))
+    assert cfg.rating_weight == 45.0 and cfg.weights["peers"] == 20.0
+    context = dict(
+        torrent_info=dict(site=1, title="Test 2026", pubdate="2026-11-30 20:00:00", seeders=10, peers=5, grabs=3),
+        media_info=dict(type="电影", title="测试片", tmdb_id=99, poster_path="/abc123.jpg", vote_average=8.3),
+        meta_info=dict(resource_type="WEB-DL", resource_pix="2160p"),
+    )
+    r = normalize(context, "pt.example", "spider", NOW, timezone.utc, image_domain="image.tmdb.org")
+    assert r.poster == "https://image.tmdb.org/t/p/w500/abc123.jpg"
+    assert r.rating == 8.3

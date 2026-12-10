@@ -91,7 +91,8 @@ def test_push_submits_collage_and_has_fixed_identity_links(plugin, resource):
     assert result["status"] == "submitted" and len(plugin.messages) == 1
     message = plugin.messages[0]
     assert "活跃度" not in message["text"] and "score" not in message["text"]
-    assert "WEB-DL｜1080p｜站点 A" in message["text"]
+    assert "1080p" in message["text"] and "示例电影(2026)" in message["text"]
+    assert len(message["text"].encode("utf-8")) < 500
     assert "token=" in message["image"] and "apikey" not in message["image"]
     batch = plugin.store.batch(result["batch"], time.time())
     file = plugin.get_data_path() / "collages" / batch["assets"][0]
@@ -132,6 +133,36 @@ def test_hide_existing_filters_library_and_subscribed(plugin, resource):
     batch = plugin.build_batch()
     entries = batch["boards"][0]["entries"]
     assert len(entries) == 1 and entries[0]["selected"]["media_id"] == "100"
+
+
+def test_compact_message_stays_under_wechat_limit_for_five_entries(plugin, resource):
+    now = time.time()
+    rows = [
+        resource(f"m{i}", media_id=f"m{i}", title=f"超级热门大片第{i}部副标题很长", year="2026",
+                 resolution="2160p", effect="HDR10 DoVi", subtitle="中字", rating=8.2, published=now - i * 60)
+        for i in range(1, 6)
+    ]
+    plugin.store.save_resources(rows, now, 7)
+    plugin.push("scheduled:five")
+    text = plugin.messages[0]["text"]
+    assert len(text.encode("utf-8")) < 460
+    assert "3站热种" not in text
+    assert "4K DoVi 中字" in text
+
+
+def test_onlyonce_triggers_immediate_push_and_resets_flag(plugin, resource):
+    now = time.time()
+    plugin.store.save_resources([resource(published=now - 300)], now, 7)
+    saved = {}
+    plugin.update_config = lambda cfg: saved.update(cfg)
+    plugin.init_plugin(dict(enabled=True, onlyonce=True, sites=[1, 2]))
+    for _ in range(50):
+        if plugin.messages:
+            break
+        time.sleep(0.02)
+    assert len(plugin.messages) == 1
+    assert saved.get("onlyonce") is False
+    assert plugin.cfg.onlyonce is False
 
 
 def test_push_failure_is_not_recorded_as_delivered_or_retried(plugin, resource):

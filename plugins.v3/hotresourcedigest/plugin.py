@@ -37,7 +37,7 @@ class HotResourceDigest(PluginBase):
     plugin_name = "资源榜单"
     plugin_desc = "复用站点缓存生成作品榜，支持版本优选、海报拼图、详情与订阅。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "0.2.0"
+    plugin_version = "0.2.1"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "hotresourcedigest_"
@@ -66,15 +66,35 @@ class HotResourceDigest(PluginBase):
                 CronTrigger.from_crontab(cfg.cron, timezone=self.timezone)
             if cfg.enabled and not cfg.sites:
                 raise ValueError("启用前至少选择一个站点")
+            run_once = False
             # 先停止旧批次，再等待其退出，避免新配置混入正在生成的通知。
             with self._run_lock, self._sample_lock, self._subscribe_lock:
+                run_once = cfg.enabled and cfg.onlyonce
+                if run_once:
+                    cfg.onlyonce = False
                 self.cfg = cfg
                 self.store = Store(Path(self.get_data_path()))
                 self.error = ""
                 self._stopped = not cfg.enabled
+            if run_once:
+                if config and hasattr(self, "update_config"):
+                    try:
+                        updated = dict(config)
+                        updated["onlyonce"] = False
+                        self.update_config(updated)
+                    except Exception:
+                        logger.warning("复位 onlyonce 开关失败")
+                threading.Thread(target=self._run_once, daemon=True, name="HotResourceDigest-RunOnce").start()
         except (ValueError, TypeError, json.JSONDecodeError) as error:
             self.error = str(error)
             logger.error(f"资源榜单配置无效：{self.error}")
+
+    def _run_once(self):
+        """响应配置页“立即运行一次”开关，异步执行一次推送。"""
+        try:
+            self.push(f"manual:onlyonce:{int(time.time())}")
+        except Exception:
+            logger.exception("立即运行热门作品图文推送失败")
 
     def get_state(self) -> bool:
         """返回有效配置下的插件运行状态。"""
@@ -164,7 +184,8 @@ class HotResourceDigest(PluginBase):
                         if self._stopped:
                             return dict(count=0, skipped=True)
                         try:
-                            resource = normalize(context, domain, source, now, self.timezone)
+                            img_domain = self.host.image_domain() if hasattr(self.host, "image_domain") else "image.tmdb.org"
+                            resource = normalize(context, domain, source, now, self.timezone, image_domain=img_domain)
                             if resource and resource.site in self.cfg.sites:
                                 resources.append(resource)
                         except (ValueError, TypeError, AttributeError):
@@ -245,7 +266,11 @@ class HotResourceDigest(PluginBase):
                 self.store.put(key, result)
                 return result
             subscriptions = self.auto_subscribe(batch) if self.cfg.auto_subscribe else []
-            maker = PosterMaker(Path(self.get_data_path()) / "posters", self.host.download_image, self.cfg.font_path)
+            img_domain = self.host.image_domain() if hasattr(self.host, "image_domain") else "image.tmdb.org"
+            allow_proxy = self.host.has_proxy() if hasattr(self.host, "has_proxy") else False
+            font_dl = getattr(self.host, "download_font", None)
+            maker = PosterMaker(Path(self.get_data_path()) / "posters", self.host.download_image, self.cfg.font_path,
+                                image_domain=img_domain, allow_proxy_dns=allow_proxy, font_downloader=font_dl)
             pages = []
             non_empty = [b for b in batch["boards"] if b["entries"]]
             cards: list[tuple[str, list[dict], int]] = []
@@ -318,25 +343,50 @@ class HotResourceDigest(PluginBase):
         with self.store.connection() as db:
             db.execute("UPDATE batches SET body=? WHERE id=?", (json.dumps(batch, ensure_ascii=False), batch["id"]))
 
+    @staticmethod
+    def _compact_spec(r: dict) -> str:
+        """压缩为单行短规格标签，避免微信图文摘要超出字节上限被截断。"""
+        parts = []
+        res = str(r.get("resolution") or "")
+        if "2160" in res:
+            parts.append("4K")
+        elif res:
+            parts.append(res)
+        effect = str(r.get("effect") or "")
+        if "DoVi" in effect or "Dolby" in effect:
+            parts.append("DoVi")
+        elif "HDR" in effect:
+            parts.append("HDR")
+        if r.get("subtitle"):
+            parts.append("中字")
+        if not parts and r.get("quality"):
+            parts.append(str(r["quality"]))
+        return " ".join(parts)
+
     def message(self, batch: dict, entries: list[dict], total_count: int = 0) -> tuple[str, list]:
-        """生成无裸链接的极简高密度卡片摘要，完整详情与订阅由卡片链接承接。"""
+        """生成无裸链接的单行紧凑摘要（总长可控在微信卡片限额内），完整详情由卡片链接承接。"""
         lines = []
         buttons = []
         for entry in entries:
             r = entry["selected"]
-            headline = f"{entry['rank']}. {r['display_title']}"
-            extras = []
+            title = str(r.get("title") or "")
+            if len(title) > 14:
+                title = title[:13] + "…"
+            if r.get("kind") == "tv" and r.get("season") is not None:
+                title += f" S{r['season']}"
+            elif r.get("year"):
+                title += f"({r['year']})"
+            parts = [f"{entry['rank']}. {title}"]
             if r.get("rating"):
-                extras.append(f"★{float(r['rating']):.1f}")
-            if entry.get("site_count", 1) >= 2:
-                extras.append(f"{entry['site_count']}站")
-            if entry.get("badge"):
-                extras.append(entry["badge"])
-            if extras:
-                headline += " · " + " · ".join(extras)
-            lines.append(headline)
-            if r.get("labels"):
-                lines.append(r["labels"])
+                parts.append(f"★{float(r['rating']):.1f}")
+            spec = self._compact_spec(r)
+            if spec:
+                parts.append(spec)
+            if entry.get("badge") == "经典洗版":
+                parts.append("经典洗版")
+            elif entry.get("site_count", 1) >= 2:
+                parts.append(f"{entry['site_count']}站")
+            lines.append(" · ".join(parts))
             row = []
             for action, label in (("d", f"{entry['rank']} 详情"), ("s", f"{entry['rank']} 订阅")):
                 if self.cfg.callback_users:
@@ -346,9 +396,9 @@ class HotResourceDigest(PluginBase):
             buttons.append(row)
         remaining = max(0, total_count - len(entries))
         if remaining:
-            lines.append(f"还有 {remaining} 部，点击卡片查看完整海报墙与一键订阅 ›")
+            lines.append(f"👉 还有 {remaining} 部，点击卡片查看海报墙与订阅")
         else:
-            lines.append("点击卡片查看海报墙、简介与一键订阅 ›")
+            lines.append("👉 点击卡片查看海报墙、简介与一键订阅")
         return "\n".join(lines), buttons
 
     def entry(self, batch: dict, work: str) -> dict:
