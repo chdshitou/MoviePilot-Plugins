@@ -294,3 +294,17 @@ def test_plugin_hooks_only_managed_sites_and_blocks_refresh(ext_plugin):
     }}}}))
     v3_results = ext_plugin.search_torrents(site=None, keyword="Test", sites=[btn_id])
     assert len(v3_results) == 1 and v3_results[0]["title"] == "Test.S01.1080p"
+
+    # MoviePilot V3 实际以 site={} 空字典调用插件资源源
+    v3_empty_dict_results = ext_plugin.search_torrents(site={}, keyword="Test", sites=[btn_id])
+    assert len(v3_empty_dict_results) == 1
+
+    # Tier 2/3 允许第 0 页浏览站点资源，ACM 默认域名为 eiga.moi
+    assert SITE_MAP["acm"].domain == "https://eiga.moi"
+    ext_plugin.init_plugin({"enabled": True, "enabled_sites": ["acm"], "acm_api_key": "TOK"})
+    ext_plugin.host.next_response = (200, json.dumps({"data": [{"id": 1, "attributes": {
+        "name": "Asian.Film.2026.1080p", "download_link": "https://eiga.moi/dl/1", "details_link": "https://eiga.moi/t/1",
+        "size": 1000, "seeders": 5, "leechers": 1, "times_completed": 2,
+    }}]}))
+    browsed = ext_plugin.refresh_torrents(site={"id": 101, "domain": "eiga.moi"}, page=0)
+    assert len(browsed) == 1 and browsed[0]["title"] == "Asian.Film.2026.1080p"

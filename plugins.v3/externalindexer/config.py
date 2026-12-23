@@ -42,9 +42,9 @@ SITE_SPECS: tuple[SiteSpec, ...] = (
     SiteSpec("blu", "Blutopia", "BLU", "https://blutopia.cc", "tier2_api", "unit3d_api",
              ("api_key",), SitePolicy("tier2_api", 3.0, 100, 1200, allow_refresh=False, api_only=True),
              "电影/剧集", "Unit3D 官方 API Token，支持 TMDB/IMDb 精准直搜"),
-    SiteSpec("acm", "AsianCinema", "ACM", "https://asiancinema.me", "tier2_api", "unit3d_api",
+    SiteSpec("acm", "AsianCinema", "ACM", "https://eiga.moi", "tier2_api", "unit3d_api",
              ("api_key",), SitePolicy("tier2_api", 3.0, 100, 1200, allow_refresh=False, api_only=True),
-             "电影/剧集", "Unit3D 官方 API Token，支持 TMDB/IMDb 精准直搜"),
+             "电影/剧集", "Unit3D 官方 API Token（主域 eiga.moi），支持 TMDB/IMDb 精准直搜"),
     SiteSpec("fl", "FileList", "FL", "https://filelist.io", "tier2_api", "filelist_api",
              ("username", "passkey"), SitePolicy("tier2_api", 3.0, 100, 1200, allow_refresh=False, api_only=True),
              "电影/剧集/动漫", "官方 api.php JSON 接口，支持 IMDb 直搜"),
@@ -81,6 +81,7 @@ DOMAIN_TO_KEY: dict[str, str] = {
     urlsplit(spec.domain).hostname.lower(): spec.key for spec in SITE_SPECS
 }
 DOMAIN_TO_KEY.update({
+    "asiancinema.me": "acm",
     "eiga.moi": "acm",
     "blutopia.xyz": "blu",
     "flro.org": "fl",

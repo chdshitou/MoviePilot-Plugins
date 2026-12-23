@@ -27,7 +27,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.1.2"
+    plugin_version = "0.1.3"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -96,6 +96,7 @@ class ExternalIndexer(PluginBase):
                 "domain": bare_domain,
                 "url": domain_url + "/",
                 "encoding": "UTF-8",
+                "language": "en",
                 "public": False,
                 "proxy": bool(self.cfg.proxy_url),
                 "result_num": 50,
@@ -322,19 +323,20 @@ class ExternalIndexer(PluginBase):
     def search_torrents(self, site: Optional[dict] = None, keyword: str = None,
                         mtype: Any = None, page: Optional[int] = 0,
                         sites: Optional[List[int]] = None, **kwargs) -> Optional[List[Any]]:
-        """同步检索入口：支持单站检索（site 非空）与 V3 插件资源源聚合检索（site 为空）。"""
+        """同步检索入口：非空 site 走单站检索；site 为 None 或空字典 {} 时走 V3 插件资源源聚合检索。"""
         if not self.get_state():
-            return None if site is not None else []
-        if site is not None:
+            return None if site else []
+        if site:
             site_key = self._resolve_managed_key(site)
             if not site_key:
                 return None
             return self._search_single_site(site_key, site, keyword=keyword, mtype=mtype, page=page, **kwargs)
 
-        # MoviePilot V3 插件资源源通道：site 为 None，按 sites（若指定）遍历托管站点
+        # MoviePilot V3 插件资源源通道固定传入 site={}，按 sites（若指定）遍历全部已启用外站
         selected_ids = {int(s) for s in sites} if sites is not None else None
         if selected_ids is not None and not selected_ids:
             return []
+        self._log("info", f"收到 V3 搜索请求「{keyword or '*'}」，待检索 {len(self.cfg.enabled_sites)} 个已启用外站")
         merged: List[Any] = []
         for site_key in self.cfg.enabled_sites:
             record = self._site_records.get(site_key) or {
@@ -350,26 +352,40 @@ class ExternalIndexer(PluginBase):
     async def async_search_torrents(self, site: Optional[dict] = None, keyword: str = None,
                                     mtype: Any = None, page: Optional[int] = 0,
                                     sites: Optional[List[int]] = None, **kwargs) -> Optional[List[Any]]:
-        """异步检索入口：托管站点在线程池中串行受保护执行，非托管单站返回 None。"""
-        if site is not None and not self._resolve_managed_key(site):
+        """异步检索入口：托管站点与 V3 插件资源源（site={}）在线程池中串行受保护执行。"""
+        if site and not self._resolve_managed_key(site):
             return None
         return await asyncio.to_thread(
             self.search_torrents, site=site, keyword=keyword, mtype=mtype, page=page, sites=sites, **kwargs
         )
 
-    def refresh_torrents(self, site: Optional[dict] = None, **kwargs) -> Optional[List[Any]]:
-        """硬安全护栏：托管站点一律禁止后台定时扫首页/刷流，直接返回空列表。"""
+    def refresh_torrents(self, site: Optional[dict] = None, keyword: str = None,
+                         cat: Any = None, page: Optional[int] = 0,
+                         mtype: Any = None, **kwargs) -> Optional[List[Any]]:
+        """站点资源浏览入口：Tier 1 大站禁止空关键词扫首页；Tier 2/3 允许第 0 页受限频保护浏览。"""
+        if not site:
+            return []
         site_key = self._resolve_managed_key(site)
         if not site_key:
             return None
-        logger.info(f"【{self.plugin_name}】安全护栏已拦截 {site_key.upper()} 的自动刷首页请求（仅允许按需搜索）")
-        return []
+        spec = SITE_MAP[site_key]
+        if spec.tier == "tier1_api" and not str(keyword or "").strip():
+            self._log("info", f"安全护栏已拦截大站 {spec.short} 的无关键词首页扫描（仅允许按需搜索）")
+            return []
+        if int(page or 0) > 0 and not str(keyword or "").strip():
+            return []
+        return self._search_single_site(site_key, site, keyword=keyword, mtype=mtype, page=page, **kwargs)
 
-    async def async_refresh_torrents(self, site: Optional[dict] = None, **kwargs) -> Optional[List[Any]]:
-        site_key = self._resolve_managed_key(site)
-        if not site_key:
+    async def async_refresh_torrents(self, site: Optional[dict] = None, keyword: str = None,
+                                     cat: Any = None, page: Optional[int] = 0,
+                                     mtype: Any = None, **kwargs) -> Optional[List[Any]]:
+        if not site:
+            return []
+        if not self._resolve_managed_key(site):
             return None
-        return []
+        return await asyncio.to_thread(
+            self.refresh_torrents, site=site, keyword=keyword, cat=cat, page=page, mtype=mtype, **kwargs
+        )
 
     def api_status(self, principal=Depends(require_admin)) -> dict:
         return dict(enabled=self.get_state(), error=self.error, enabled_sites=self.cfg.enabled_sites,
