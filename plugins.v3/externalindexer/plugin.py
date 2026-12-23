@@ -15,9 +15,11 @@ from urllib.parse import urlsplit
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from . import web
 from .adapters import AdapterError, ParsedTorrent, SearchQuery, build_request, parse_response
 from .compat import Host, MediaSource, PluginBase, TorrentInfo, logger, require_admin, settings
 from .config import Config, SITE_MAP, SITE_SPECS, SiteCredential, site_key_from_domain
+from .enrich import MetadataEnricher
 from .forms import form
 from .safety import SafetyBlockedError, SafetyGuard, is_cloudflare_or_block_html, redact
 
@@ -27,12 +29,18 @@ class CooldownResetRequest(BaseModel):
     site_key: str = Field(min_length=1, max_length=32)
 
 
+class BrowseSearchRequest(BaseModel):
+    """中文浏览页按需搜索请求体。"""
+    site_key: str = Field(default="", max_length=32)
+    keyword: str = Field(default="", max_length=200)
+
+
 class ExternalIndexer(PluginBase):
     """按站号安全第一原则原生接入 15 个外站（官方 API 优先 + 串行限频 + 异常熔断）。"""
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.1.7"
+    plugin_version = "0.2.0"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -49,6 +57,23 @@ class ExternalIndexer(PluginBase):
         self._site_records: dict[str, dict[str, Any]] = {}
         self._recent_logs: deque[str] = deque(maxlen=40)
         self._browse_cache: dict[str, dict[str, Any]] = {}
+        self._enricher: Optional[MetadataEnricher] = None
+
+    def _get_enricher(self) -> MetadataEnricher:
+        if self._enricher is None:
+            cache_path = None
+            if hasattr(self, "get_data_path"):
+                try:
+                    cache_path = Path(self.get_data_path()) / "metadata_cache.json"
+                except Exception:
+                    cache_path = None
+            lookup_fn = getattr(self.host, "lookup_media", None)
+            self._enricher = MetadataEnricher(cache_path=cache_path, lookup_fn=lookup_fn)
+        return self._enricher
+
+    def api_path(self) -> str:
+        prefix = str(getattr(settings, "API_V1_STR", "/api/v1")).rstrip("/")
+        return f"{prefix}/plugin/{self.__class__.__name__}"
 
     def _log(self, level: str, message: str) -> None:
         """同时写入 MoviePilot 插件日志与插件页内存日志环，确保在任何界面都可见且已脱敏。"""
@@ -213,6 +238,10 @@ class ExternalIndexer(PluginBase):
             dict(component="VCard", props={"class": "mb-4"}, content=[
                 dict(component="VAlert", props={"type": "error" if self.error else "info", "variant": "tonal"},
                      text=self.error or "安全护栏已生效：所有外站均强制串行限频、禁用自动扫首页，遇 429/403/CF 盾自动熔断。"),
+                dict(component="VCardActions", content=[
+                    dict(component="VBtn", props={"href": self.api_path() + "/browse", "target": "_blank", "color": "primary"},
+                         text="打开外站中文浏览页"),
+                ]),
                 dict(component="VList", content=rows),
             ]),
             dict(component="VCard", content=[
@@ -315,6 +344,8 @@ class ExternalIndexer(PluginBase):
                     self._log("warning", f"{spec.short} 返回 HTTP {status}（{len(body)} 字节，约 {tr_count} 行表格）但未解析出种子，请检查 Cookie 是否有效或页面结构")
                 else:
                     self._log("info", f"{spec.short} 检索「{query.effective_term() or '*'}」返回 {len(parsed)} 条结果")
+                    if parsed and not query.effective_term():
+                        self._save_browse_cache(site_key, parsed)
                 torrents = [self._to_torrent_info(item, site or {}, spec.name) for item in parsed]
                 return (torrents, parsed) if _return_parsed else torrents
         except SafetyBlockedError as err:
@@ -482,8 +513,50 @@ class ExternalIndexer(PluginBase):
         self.guard.clear_cooldown(key)
         return dict(site_key=key, status="cleared")
 
+    def api_browse(self):
+        """返回独立中文增强浏览页外壳；数据接口仍需管理员登录认证。"""
+        sites = [{"key": k, "name": SITE_MAP[k].short} for k in self.cfg.enabled_sites]
+        return web.browse_page(self.api_path(), sites)
+
+    def api_cached(self, principal=Depends(require_admin)) -> dict:
+        """读取本地缓存的外站列表并补齐 30 天缓存的中文媒体信息（不请求任何上游 PT 站）。"""
+        raw_items: list[dict[str, Any]] = []
+        for site_key in self.cfg.enabled_sites:
+            cached = self._load_browse_cache(site_key) or []
+            for p in cached:
+                row = asdict(p)
+                row["site_key"] = site_key
+                row["site_name"] = SITE_MAP[site_key].short
+                raw_items.append(row)
+        enriched = self._get_enricher().enrich_items(raw_items)
+        return dict(items=enriched)
+
+    def api_browse_search(self, body: BrowseSearchRequest, principal=Depends(require_admin)) -> dict:
+        """按需触发受安全护栏保护的检索，并补齐中文片名/评分/海报/简介。"""
+        if not self.get_state():
+            raise HTTPException(status_code=409, detail="请先启用插件并选择站点")
+        keys = [body.site_key.strip().lower()] if body.site_key.strip() else list(self.cfg.enabled_sites)
+        keys = [k for k in keys if k in self.cfg.enabled_sites]
+        if not keys:
+            raise HTTPException(status_code=400, detail="所选站点未启用")
+        raw_items: list[dict[str, Any]] = []
+        for key in keys:
+            record = self._site_records.get(key) or {"id": None, "name": SITE_MAP[key].short, "site_key": key}
+            res = self._search_single_site(key, record, keyword=body.keyword.strip(), page=0, _return_parsed=True)
+            parsed = res[1] if isinstance(res, tuple) else []
+            for p in parsed:
+                row = asdict(p)
+                row["site_key"] = key
+                row["site_name"] = SITE_MAP[key].short
+                raw_items.append(row)
+        enriched = self._get_enricher().enrich_items(raw_items)
+        return dict(items=enriched)
+
     def get_api(self) -> list[dict]:
         return [
+            dict(path="/browse", endpoint=self.api_browse, methods=["GET"], allow_anonymous=True, summary="外站中文增强浏览页"),
+            dict(path="/cached", endpoint=self.api_cached, methods=["GET"], auth="bear", summary="读取已缓存外站列表与中文资料"),
+            dict(path="/search", endpoint=self.api_browse_search, methods=["POST"], auth="bear", summary="安全限频搜索外站并补齐中文资料"),
             dict(path="/status", endpoint=self.api_status, methods=["GET"], auth="bear", summary="查看外站安全与限频状态"),
             dict(path="/reset_cooldown", endpoint=self.api_reset_cooldown, methods=["POST"], auth="bear", summary="手动解除单站熔断冷却"),
         ]

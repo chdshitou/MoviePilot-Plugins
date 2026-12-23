@@ -362,6 +362,33 @@ def test_bluebird_aria_div_rows_parse_correctly():
     assert rows[1].downloadvolumefactor == 0.5 and rows[1].category == "电视剧"
 
 
+def test_metadata_enricher_caches_30_days_and_browse_page_renders(tmp_path, ext_plugin):
+    from externalindexer.enrich import MetadataEnricher, clean_display_title
+
+    assert "Paper Tiger" in clean_display_title("纸老虎 / Paper Tiger (2026) WEB-DL 1080p -BLUEBIRD")
+    calls = []
+
+    def fake_lookup(imdb_id="", tmdb_id="", title="", kind=""):
+        calls.append((imdb_id, title))
+        return {"cn_title": "泥面人", "year": "2026", "rating": 8.1, "rating_source": "douban", "overview": "测试简介"}
+
+    cache_file = tmp_path / "metadata_cache.json"
+    enricher = MetadataEnricher(cache_path=cache_file, lookup_fn=fake_lookup)
+    items = [{"title": "Clayface (2026) · WEB-DL", "imdb_id": "tt34890576", "category": "电影"}]
+    first = enricher.enrich_items(items, now=1_000_000.0)
+    second = enricher.enrich_items(items, now=1_000_060.0)
+    assert first[0]["meta"]["cn_title"] == "泥面人"
+    assert second[0]["meta"]["rating"] == 8.1
+    assert len(calls) == 1  # 命中 30 天本地缓存，未重复调用宿主识别
+
+    ext_plugin.init_plugin({"enabled": True, "enabled_sites": ["hdf", "bluebird"], "hdf_cookie": "a", "bluebird_cookie": "b"})
+    ext_plugin.host.lookup_media = fake_lookup
+    resp = ext_plugin.api_browse()
+    assert resp.status_code == 200
+    html_text = resp.body.decode("utf-8")
+    assert "外站中文浏览" in html_text and "HD-F" in html_text and "BlueBird" in html_text
+
+
 def test_forms_use_short_names_only():
     cards, _ = form(enabled_sites=["ptp", "hdf"])
     items = cards[0]["content"][0]["content"][1]["content"][0]["content"][4]["content"][0]["props"]["items"]

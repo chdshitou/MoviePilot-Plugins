@@ -105,6 +105,49 @@ class Host:
         """通知宿主刷新站点与搜索下拉列表。"""
         eventmanager.send_event(EventType.SiteUpdated, {"plugin_id": plugin_name})
 
+    def lookup_media(self, imdb_id: str = "", tmdb_id: str = "", title: str = "", kind: str = "") -> dict[str, Any]:
+        """复用宿主 MediaChain 识别中文片名、豆瓣/TMDB 评分、海报与剧情简介。"""
+        try:
+            chain_cls = symbol(("app.chain.media",), "MediaChain")
+            media_type_cls = symbol(("app.schemas.types",), "MediaType")
+            chain = chain_cls()
+            mtype = media_type_cls.TV if kind == "电视剧" else (media_type_cls.MOVIE if kind == "电影" else None)
+            media = None
+            if tmdb_id and str(tmdb_id).isdigit():
+                media = chain.recognize_media(mtype=mtype, media_source=getattr(MediaSource, "TheMovieDb", None) or getattr(MediaSource, "TMDB", None), media_id=str(tmdb_id))
+            if not media and imdb_id:
+                media = chain.recognize_media(mtype=mtype, media_source=getattr(MediaSource, "IMDb", None) or getattr(MediaSource, "IMDB", None), media_id=str(imdb_id))
+            if not media and title:
+                media = chain.recognize_by_title(title) if hasattr(chain, "recognize_by_title") else None
+            if not media:
+                return {}
+            poster = ""
+            if hasattr(media, "get_poster_image") and callable(media.get_poster_image):
+                try:
+                    poster = str(media.get_poster_image() or "")
+                except Exception:
+                    poster = ""
+            if not poster:
+                poster = str(getattr(media, "poster_path", "") or "")
+            if poster.startswith("/"):
+                img_domain = str(getattr(settings, "TMDB_IMAGE_DOMAIN", "") or "image.tmdb.org").removeprefix("https://").removeprefix("http://").strip("/")
+                poster = f"https://{img_domain}/t/p/w500{poster}"
+            actors = getattr(media, "actors", None) or []
+            directors = getattr(media, "directors", None) or []
+            src = str(getattr(getattr(media, "source", None), "value", getattr(media, "source", "")) or "").lower()
+            return dict(
+                cn_title=str(getattr(media, "title", "") or ""),
+                year=str(getattr(media, "year", "") or ""),
+                rating=getattr(media, "vote_average", None),
+                rating_source="douban" if "douban" in src else "tmdb",
+                poster=poster,
+                overview=str(getattr(media, "overview", "") or ""),
+                directors=[str(getattr(p, "name", p) if not isinstance(p, dict) else p.get("name", "")) for p in directors[:4]],
+                actors=[str(getattr(p, "name", p) if not isinstance(p, dict) else p.get("name", "")) for p in actors[:8]],
+            )
+        except Exception:
+            return {}
+
     def execute_request(self, req: RequestSpec, timeout: int = 20, proxy_url: str = "") -> tuple[int, str]:
         """发送单次 HTTP 请求；优先使用插件独立的固定代理，绝不走随机代理池。"""
         request_cls = symbol(("app.sdk.network", "app.utils.http"), "RequestUtils")
