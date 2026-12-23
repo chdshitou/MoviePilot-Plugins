@@ -327,6 +327,41 @@ def test_hdf_gazelle_grouped_table_includes_parent_title_and_imdb():
     assert rows[0].grabs == 50 and rows[0].seeders == 45 and rows[0].peers == 0
 
 
+def test_bluebird_aria_div_rows_parse_correctly():
+    cred = SiteCredential(cookie="session=abc")
+    bb_html = """
+    <div class="tt-r pin" role="row">
+      <div role="cell" class="tn">
+        <a href="https://bluebird-hd.org/details.php?id=19149&amp;hit=1" class="ttl">Paper Tiger (2026) WEB-DL 1080p -BLUEBIRD</a>
+        <button type="button" class="ct" aria-label="Категория: Фильмы"></button>
+        <button type="button" class="fl gold"></button>
+      </div>
+      <div role="cell" class="num sd up"><a href="https://bluebird-hd.org/details.php?id=19149&amp;toseeders=1">58</a></div>
+      <div role="cell" class="num opt zero">2</div>
+      <div role="cell" class="num sz"><span>4.4&nbsp;GB</span></div>
+      <div role="cell" class="num opt"><a href="https://bluebird-hd.org/details.php?id=19149&amp;snatched=1#snatched">66</a></div>
+      <div role="cell" class="act"><a href="https://bluebird-hd.org/download.php?id=19149" class="dlb"></a></div>
+    </div>
+    <div class="tt-r" role="row">
+      <div role="cell" class="tn">
+        <a href="https://bluebird-hd.org/details.php?id=19150&amp;hit=1" class="ttl">Sample Show (Season 1) 1080p WEB</a>
+        <button type="button" class="fl silver"></button>
+      </div>
+      <div role="cell" class="num sd up"><a>28</a></div>
+      <div role="cell" class="num opt zero">1</div>
+      <div role="cell" class="num sz"><span>16.5 GB</span></div>
+      <div role="cell" class="num opt"><a href="https://bluebird-hd.org/details.php?id=19150&amp;snatched=1#snatched">31</a></div>
+      <div role="cell" class="act"><a href="https://bluebird-hd.org/download.php?id=19150" class="dlb"></a></div>
+    </div>
+    """
+    rows = parse_response(SITE_MAP["bluebird"], cred, "https://bluebird-hd.org", bb_html)
+    assert len(rows) == 2
+    assert rows[0].title == "Paper Tiger (2026) WEB-DL 1080p -BLUEBIRD"
+    assert rows[0].seeders == 58 and rows[0].peers == 2 and rows[0].grabs == 66 and rows[0].downloadvolumefactor == 0.0
+    assert rows[0].category == "电影"
+    assert rows[1].downloadvolumefactor == 0.5 and rows[1].category == "电视剧"
+
+
 def test_forms_use_short_names_only():
     cards, _ = form(enabled_sites=["ptp", "hdf"])
     items = cards[0]["content"][0]["content"][1]["content"][0]["content"][4]["content"][0]["props"]["items"]

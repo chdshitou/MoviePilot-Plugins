@@ -859,11 +859,81 @@ def _parse_gazelle_html_table(body: str, spec: SiteSpec, domain: str) -> list[Pa
     return out
 
 
+def _parse_bluebird_html(body: str, domain: str) -> list[ParsedTorrent]:
+    """解析 BlueBird 新版 div/ARIA 列表页（<div class='tt-r' role='row'>），兼容 windows-1251 俄文页。"""
+    base = domain.rstrip("/") + "/"
+    # 按 <div class="tt-r..." role="row"> 切分，避免嵌套 div 错位
+    parts = re.split(r'(?=<div\b[^>]*class="[^"]*\btt-r\b[^"]*"[^>]*>)', body or "", flags=re.I)
+    out: list[ParsedTorrent] = []
+    seen: set[str] = set()
+    for block in parts[1:]:
+        ttl_m = re.search(
+            r'<a\b[^>]*href="([^"]*details\.php\?id=(\d+)[^"]*)"[^>]*class="[^"]*\bttl\b[^"]*"[^>]*>(.*?)</a>',
+            block, re.S | re.I,
+        )
+        if not ttl_m:
+            ttl_m = re.search(
+                r'<a\b[^>]*class="[^"]*\bttl\b[^"]*"[^>]*href="([^"]*details\.php\?id=(\d+)[^"]*)"[^>]*>(.*?)</a>',
+                block, re.S | re.I,
+            )
+        if not ttl_m:
+            continue
+        detail_href, tid, raw_title = ttl_m.group(1), ttl_m.group(2), ttl_m.group(3)
+        if tid in seen:
+            continue
+        seen.add(tid)
+        # 优先使用可见文本，去掉内部 HTML 标签与多余空白
+        import html as html_lib
+        title = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", raw_title)).split())
+        if not title:
+            continue
+        dl_m = re.search(r'href="([^"]*download\.php\?id=\d+[^"]*)"', block, re.I)
+        dl_href = dl_m.group(1) if dl_m else f"download.php?id={tid}"
+        sz_m = re.search(r'class="num sz"[^>]*>.*?<span>(.*?)</span>', block, re.S | re.I)
+        size_bytes = _parse_size_bytes(html_lib.unescape(sz_m.group(1)).replace("\xa0", " ")) if sz_m else 0
+        sd_m = re.search(r'class="num sd[^"]*"[^>]*>.*?(?:<a[^>]*>)?(\d+)', block, re.S | re.I)
+        seeders = _to_int(sd_m.group(1)) if sd_m else 0
+        sn_m = re.search(r'snatched=1[^>]*>(\d+)</a>', block, re.I)
+        grabs = _to_int(sn_m.group(1)) if sn_m else 0
+        lc_m = re.search(r'toleechers=1[^>]*>(\d+)</a>', block, re.I)
+        peers = _to_int(lc_m.group(1)) if lc_m else 0
+        if not lc_m:
+            after_sd = block[sd_m.end():] if sd_m else ""
+            next_num = re.search(r'class="num opt[^"]*"[^>]*>.*?(?:<a[^>]*>|<span[^>]*>)?(\d+)', after_sd, re.S | re.I)
+            if next_num:
+                peers = _to_int(next_num.group(1))
+        fl_factor = 0.0 if re.search(r'class="fl gold"', block, re.I) else (
+            0.5 if re.search(r'class="fl silver"', block, re.I) else 1.0
+        )
+        cat_m = re.search(r'class="ct"[^>]*aria-label="([^"]+)"', block, re.I)
+        cat_text = cat_m.group(1) if cat_m else ""
+        category = "电视剧" if re.search(r"сериал|сезон|series|season\s*\d+|tv\b|第\s*\d+\s*季|全\s*\d+\s*集", cat_text + " " + title, re.I) else "电影"
+        out.append(ParsedTorrent(
+            title=title,
+            description="",
+            enclosure=urljoin(base, html_lib.unescape(dl_href)),
+            page_url=urljoin(base, html_lib.unescape(detail_href)),
+            size=size_bytes,
+            seeders=seeders,
+            peers=peers,
+            grabs=grabs,
+            category=category,
+            labels=_extract_common_labels(title),
+            downloadvolumefactor=fl_factor,
+            uploadvolumefactor=1.0,
+        ))
+    return out
+
+
 def _parse_html_table(body: str, spec: SiteSpec, domain: str) -> list[ParsedTorrent]:
     if spec.protocol == "hdf_html":
         gazelle_rows = _parse_gazelle_html_table(body, spec, domain)
         if gazelle_rows:
             return gazelle_rows
+    if spec.protocol == "bluebird_html":
+        bb_rows = _parse_bluebird_html(body, domain)
+        if bb_rows:
+            return bb_rows
     parser = _RowExtractor()
     parser.feed(body or "")
     parser.close()

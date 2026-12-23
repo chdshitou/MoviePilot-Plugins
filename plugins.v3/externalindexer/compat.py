@@ -125,7 +125,17 @@ class Host:
         if response is None:
             return 0, ""
         try:
-            return int(getattr(response, "status_code", 0) or 0), str(getattr(response, "text", "") or "")
+            status = int(getattr(response, "status_code", 0) or 0)
+            raw_content = getattr(response, "content", None)
+            if isinstance(raw_content, (bytes, bytearray)) and raw_content:
+                ct = str((getattr(response, "headers", None) or {}).get("Content-Type", "")).lower()
+                if "windows-1251" in ct or b"charset=windows-1251" in raw_content[:2048].lower():
+                    body = raw_content.decode("windows-1251", errors="replace")
+                else:
+                    body = str(getattr(response, "text", "") or "")
+            else:
+                body = str(getattr(response, "text", "") or "")
+            return status, body
         finally:
             if hasattr(response, "close"):
                 response.close()
