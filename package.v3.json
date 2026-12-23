@@ -15,5 +15,20 @@
     "labels": "资源,榜单,通知,订阅",
     "release": true,
     "plugin_readme": "https://raw.githubusercontent.com/chdshitou/MoviePilot-Plugins/main/plugins.v3/hotresourcedigest/README.md"
+  },
+  "ExternalIndexer": {
+    "name": "外站索引扩展",
+    "description": "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED/HD-F/HD-Space/HD-T/IPT/BlueBird 等 15 个外站，官方 API 优先、强制限频与异常熔断。",
+    "version": "0.1.0",
+    "icon": "spider.png",
+    "author": "chdshitou",
+    "level": 1,
+    "system_version": ">=3.0.0,<4",
+    "history": {
+      "v0.1.0": "首版：按站号安全第一原则原生适配 15 个外站（官方 API 优先、串行限频、自动熔断、禁用扫首页、完整 MP V3 字段映射）。"
+    },
+    "labels": "站点,索引,外站",
+    "release": true,
+    "plugin_readme": "https://raw.githubusercontent.com/chdshitou/MoviePilot-Plugins/main/plugins.v3/externalindexer/README.md"
   }
 }

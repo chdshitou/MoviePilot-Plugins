@@ -1,0 +1,269 @@
+"""外站索引扩展（ExternalIndexer）全量离线测试：15 站协议、安全护栏、限频熔断与 V3 挂钩。"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+import sys
+import types
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / "plugins.v3" / "externalindexer"
+if "externalindexer" not in sys.modules:
+    mod = types.ModuleType("externalindexer")
+    mod.__path__ = [str(PACKAGE)]
+    sys.modules["externalindexer"] = mod
+
+from externalindexer.adapters import AdapterError, SearchQuery, build_request, parse_response
+from externalindexer.config import Config, SITE_MAP, SITE_SPECS, SiteCredential
+from externalindexer.forms import form
+from externalindexer.safety import SafetyBlockedError, SafetyGuard, SitePolicy, is_cloudflare_or_block_html, redact
+
+
+@pytest.fixture
+def ext_plugin(monkeypatch):
+    """隔离宿主依赖的 ExternalIndexer 实例，绝不联网。"""
+    class PluginBase:
+        pass
+
+    class MediaSource:
+        IMDb = "imdb"
+        TheMovieDb = "themoviedb"
+
+    class TorrentInfo(dict):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+
+    class Host:
+        def __init__(self):
+            self.registered = []
+            self.requests = []
+            self.next_response = (200, "{}")
+
+        def add_indexer(self, domain, indexer):
+            self.registered.append((domain, indexer))
+
+        def execute_request(self, req, timeout=20, proxy_url=""):
+            self.requests.append((req, timeout, proxy_url))
+            return self.next_response
+
+    compat = types.ModuleType("externalindexer.compat")
+    for name, item in dict(
+        PluginBase=PluginBase,
+        Host=Host,
+        MediaSource=MediaSource,
+        TorrentInfo=TorrentInfo,
+        logger=logging.getLogger("ext-test"),
+        require_admin=lambda: None,
+        settings=types.SimpleNamespace(USER_AGENT="TestUA", PROXY=None),
+    ).items():
+        setattr(compat, name, item)
+    monkeypatch.setitem(sys.modules, "externalindexer.compat", compat)
+    sys.modules.pop("externalindexer.plugin", None)
+    import externalindexer.plugin as entry
+    p = entry.ExternalIndexer()
+    yield p
+    sys.modules.pop("externalindexer.plugin", None)
+
+
+def test_catalog_contains_exact_15_sites_without_tl_or_zhuque():
+    keys = {s.key for s in SITE_SPECS}
+    expected = {"ptp", "btn", "hdb", "bhd", "blu", "acm", "fl", "ant", "ar", "red", "hdf", "hdspace", "hdt", "ipt", "bluebird"}
+    assert keys == expected
+    assert "tl" not in keys and "zhuque" not in keys
+
+
+def test_forms_round_trip_and_strict_proxy_validation():
+    components, defaults = form()
+    assert components[0]["component"] == "VForm"
+    assert len(components[0]["content"]) == 4  # 4 个分块 VCard
+    cfg = Config.parse(defaults)
+    assert not cfg.enabled and not cfg.enabled_sites
+    with pytest.raises(ValueError):
+        Config.parse({"proxy_url": "ftp://bad.proxy"})
+    valid = Config.parse({"enabled": True, "enabled_sites": ["ptp", "btn"], "proxy_url": "socks5://127.0.0.1:1080"})
+    assert valid.proxy_url == "socks5://127.0.0.1:1080"
+
+
+def test_safety_guard_enforces_hourly_cap_short_window_and_cooldown():
+    now = [1000.0]
+    sleeps = []
+    guard = SafetyGuard(
+        {"btn": SitePolicy("tier1_api", 5.0, 2, 1800, allow_refresh=False, api_only=True),
+         "red": SitePolicy("tier2_api", 0.0, 10, 1800, allow_refresh=False, api_only=True, max_per_10s=2)},
+        clock=lambda: now[0],
+        sleeper=lambda s: (sleeps.append(s), now.__setitem__(0, now[0] + s)),
+    )
+    assert not guard.allow_refresh("btn")
+    with guard.acquire("btn"):
+        pass
+    with guard.acquire("btn"):
+        pass
+    assert sleeps and sleeps[0] >= 5.0
+    # 第 3 次触发每小时 2 次硬上限
+    with pytest.raises(SafetyBlockedError):
+        with guard.acquire("btn"):
+            pass
+    # 熔断与脱敏
+    guard.trip_cooldown("red", "secret=MY_API_KEY_999 failed", secrets=["MY_API_KEY_999"])
+    snap = guard.status_snapshot()["red"]
+    assert snap["cooldown_remaining_sec"] > 0 and "MY_API_KEY_999" not in snap["last_error"]
+    with pytest.raises(SafetyBlockedError):
+        with guard.acquire("red"):
+            pass
+    assert guard.clear_cooldown("red")
+    assert guard.status_snapshot()["red"]["cooldown_remaining_sec"] == 0
+    assert redact("key=ABCD1234", ["ABCD1234"]) == "key=***"
+    assert is_cloudflare_or_block_html("<html>Just a moment...</html>", 200)
+    assert is_cloudflare_or_block_html("ok", 429)
+
+
+def test_tier1_api_adapters_request_and_parse():
+    # PTP
+    ptp_cred = SiteCredential(api_user="u1", api_key="k1")
+    req = build_request(SITE_MAP["ptp"], ptp_cred, "https://passthepopcorn.me", SearchQuery(imdb_id="tt0133093"))
+    assert req.headers["ApiUser"] == "u1" and "searchstr=tt0133093" in req.url
+    ptp_body = json.dumps({
+        "AuthKey": "AUTH", "PassKey": "PASS",
+        "Movies": [{"GroupId": 10, "Title": "The Matrix", "Year": "1999", "ImdbId": "0133093", "Torrents": [{
+            "Id": 99, "ReleaseName": "The.Matrix.1999.2160p.DoVi", "Resolution": "2160p", "Source": "Blu-ray",
+            "Codec": "x265", "Container": "MKV", "Size": 2048, "Seeders": 50, "Leechers": 2, "Snatched": 300,
+            "UploadTime": "2026-01-01 00:00:00", "GoldenPopcorn": True, "FreeleechType": "Freeleech",
+        }]}],
+    })
+    rows = parse_response(SITE_MAP["ptp"], ptp_cred, "https://passthepopcorn.me", ptp_body)
+    assert len(rows) == 1 and rows[0].downloadvolumefactor == 0.0 and "GoldenPopcorn" in rows[0].labels
+    assert "authkey=AUTH" in rows[0].enclosure and rows[0].imdb_id == "tt0133093"
+
+    # BTN
+    btn_cred = SiteCredential(api_key="BTNKEY")
+    req = build_request(SITE_MAP["btn"], btn_cred, "https://broadcasthe.net", SearchQuery(imdb_id="tt0903747"))
+    assert req.method == "POST" and req.url == "https://api.broadcasthe.net/"
+    assert req.json_body["method"] == "getTorrents" and req.json_body["params"][1] == {"imdb": "0903747"}
+    btn_body = json.dumps({"result": {"torrents": {"1": {
+        "GroupID": "5", "TorrentID": "6", "Series": "Breaking Bad", "GroupName": "Season 1",
+        "ReleaseName": "Breaking.Bad.S01.1080p", "DownloadURL": "https://broadcasthe.net/dl/6",
+        "Size": 5000, "Seeders": 20, "Leechers": 1, "Snatched": 100, "Time": 1700000000, "Origin": "Internal",
+    }}}})
+    rows = parse_response(SITE_MAP["btn"], btn_cred, "https://broadcasthe.net", btn_body)
+    assert len(rows) == 1 and rows[0].downloadvolumefactor == 0.0 and "Internal" in rows[0].labels
+
+    # HDB
+    hdb_cred = SiteCredential(username="user", passkey="PK")
+    req = build_request(SITE_MAP["hdb"], hdb_cred, "https://hdbits.org", SearchQuery(imdb_id="tt0133093"))
+    assert req.json_body["imdb"] == {"id": 133093}
+    hdb_body = json.dumps({"status": 0, "data": [{
+        "id": 77, "name": "Matrix", "filename": "Matrix.1999.1080p.torrent", "size": 1000,
+        "seeders": 12, "leechers": 1, "times_completed": 40, "freeleech": "yes", "type_category": 1, "type_origin": 1,
+    }]})
+    rows = parse_response(SITE_MAP["hdb"], hdb_cred, "https://hdbits.org", hdb_body)
+    assert len(rows) == 1 and rows[0].title == "Matrix.1999.1080p" and rows[0].downloadvolumefactor == 0.0
+
+    # BHD
+    bhd_cred = SiteCredential(api_key="BHDK", rss_key="RSSK")
+    req = build_request(SITE_MAP["bhd"], bhd_cred, "https://beyond-hd.me", SearchQuery(tmdb_id="603"))
+    assert req.url.endswith("/api/torrents/BHDK") and req.json_body["tmdb_id"] == "603"
+    bhd_body = json.dumps({"status_code": 1, "success": True, "results": [{
+        "name": "Matrix.2160p", "download_url": "https://beyond-hd.me/dl/1", "url": "https://beyond-hd.me/t/1",
+        "size": 9000, "seeders": 30, "leechers": 2, "times_completed": 80, "promo50": 1, "subtitles": "English, Chinese",
+    }]})
+    rows = parse_response(SITE_MAP["bhd"], bhd_cred, "https://beyond-hd.me", bhd_body)
+    assert len(rows) == 1 and rows[0].downloadvolumefactor == 0.5 and rows[0].hit_and_run and "中字" in rows[0].labels
+
+
+def test_tier2_api_adapters_unit3d_fl_ant_ar_red():
+    # BLU & ACM (Unit3D)
+    u_cred = SiteCredential(api_key="TOK")
+    for key in ("blu", "acm"):
+        req = build_request(SITE_MAP[key], u_cred, SITE_MAP[key].domain, SearchQuery(tmdb_id="123"))
+        assert req.headers["Authorization"] == "Bearer TOK" and "tmdbId=123" in req.url
+        body = json.dumps({"data": [{"id": 1, "attributes": {
+            "name": "Film.2160p.HDR", "download_link": "https://ex/dl/1", "details_link": "https://ex/t/1",
+            "size": 3000, "seeders": 10, "leechers": 1, "times_completed": 5, "freeleech": "100%", "double_upload": True,
+        }}]})
+        rows = parse_response(SITE_MAP[key], u_cred, SITE_MAP[key].domain, body)
+        assert len(rows) == 1 and rows[0].downloadvolumefactor == 0.0 and rows[0].uploadvolumefactor == 2.0
+
+    # FL
+    fl_cred = SiteCredential(username="u", passkey="p")
+    req = build_request(SITE_MAP["fl"], fl_cred, "https://filelist.io", SearchQuery(imdb_id="tt0133093"))
+    assert "type=imdb" in req.url and "query=tt0133093" in req.url
+    rows = parse_response(SITE_MAP["fl"], fl_cred, "https://filelist.io", json.dumps([{
+        "id": 9, "name": "Matrix.1080p", "download_link": "https://filelist.io/dl/9", "size": 4000,
+        "seeders": 15, "leechers": 0, "times_completed": 90, "freeleech": 1, "doubleup": 1, "imdb": "0133093",
+    }]))
+    assert len(rows) == 1 and rows[0].imdb_id == "tt0133093" and rows[0].downloadvolumefactor == 0.0
+
+    # RED (music Gazelle JSON API)
+    red_cred = SiteCredential(api_key="REDKEY")
+    req = build_request(SITE_MAP["red"], red_cred, "https://redacted.sh", SearchQuery(keyword="Pink Floyd"))
+    assert req.headers["Authorization"] == "REDKEY"
+    red_body = json.dumps({"status": "success", "response": {"results": [{
+        "groupId": 1, "groupName": "Dark Side", "artist": "Pink Floyd", "groupYear": 1973,
+        "torrents": [{"torrentId": 2, "media": "CD", "format": "FLAC", "encoding": "Lossless",
+                      "hasLog": True, "logScore": 100, "hasCue": True, "size": 500, "seeders": 80,
+                      "leechers": 1, "snatches": 400, "isFreeleech": True}],
+    }]}})
+    rows = parse_response(SITE_MAP["red"], red_cred, "https://redacted.sh", red_body)
+    assert len(rows) == 1 and "FLAC" in rows[0].labels and "Log 100%" in rows[0].labels
+
+    # ANT & AR
+    ant_cred = SiteCredential(api_key="ANTK")
+    ar_cred = SiteCredential(cookie="session=abc")
+    assert build_request(SITE_MAP["ant"], ant_cred, "https://anthelion.me", SearchQuery(keyword="Dune")).headers["Authorization"] == "ANTK"
+    assert build_request(SITE_MAP["ar"], ar_cred, "https://alpharatio.cc", SearchQuery(keyword="Dune")).cookies == "session=abc"
+    flat_body = json.dumps({"status": "success", "response": {"results": [
+        {"groupId": 3, "torrentId": 4, "groupName": "Dune.2160p", "size": 8000, "seeders": 22, "leechers": 3, "snatches": 50, "isFreeleech": True}
+    ]}})
+    assert len(parse_response(SITE_MAP["ar"], ar_cred, "https://alpharatio.cc", flat_body)) == 1
+
+
+@pytest.mark.parametrize("key", ["hdf", "hdspace", "hdt", "ipt", "bluebird"])
+def test_tier3_html_adapters_parse_without_external_deps(key):
+    cred = SiteCredential(cookie="uid=1; pass=abc")
+    req = build_request(SITE_MAP[key], cred, SITE_MAP[key].domain, SearchQuery(keyword="Dune"))
+    assert req.cookies == "uid=1; pass=abc"
+    sample_html = """
+    <table>
+      <tr class="freeleech">
+        <td><a href="/details.php?id=555">Dune.Part.Two.2024.2160p.HDR</a></td>
+        <td><a href="/download.php?id=555">DL</a></td>
+        <td>12.5 GB</td>
+        <td>45</td>
+        <td>18</td>
+        <td>3</td>
+      </tr>
+    </table>
+    """
+    rows = parse_response(SITE_MAP[key], cred, SITE_MAP[key].domain, sample_html)
+    assert len(rows) == 1
+    assert rows[0].title == "Dune.Part.Two.2024.2160p.HDR"
+    assert rows[0].seeders == 18 and rows[0].peers == 3 and rows[0].downloadvolumefactor == 0.0
+
+
+def test_plugin_hooks_only_managed_sites_and_blocks_refresh(ext_plugin):
+    ext_plugin.init_plugin({
+        "enabled": True,
+        "enabled_sites": ["ptp", "btn"],
+        "ptp_api_user": "u1",
+        "ptp_api_key": "k1",
+        "btn_api_key": "b1",
+    })
+    assert len(ext_plugin.host.registered) == 2
+
+    # 非托管站点（如 MP 原生的朱雀或彩虹岛）必须返回 None 交还宿主处理
+    assert ext_plugin.search_torrents(site={"id": 1, "domain": "https://zhuque.in/"}, keyword="test") is None
+    assert ext_plugin.refresh_torrents(site={"id": 1, "domain": "https://chdbits.co/"}) is None
+
+    # 托管大站的自动刷首页（refresh_torrents）必须被安全护栏拦截返回空列表，不发任何请求
+    assert ext_plugin.refresh_torrents(site={"id": 2, "domain": "https://passthepopcorn.me/"}) == []
+    assert not ext_plugin.host.requests
+
+    # 托管大站遇 429 自动熔断，后续请求被护栏直接拦截且不再发请求
+    ext_plugin.host.next_response = (429, "Too Many Requests")
+    assert ext_plugin.search_torrents(site={"id": 2, "domain": "https://passthepopcorn.me/"}, keyword="tt0133093") == []
+    assert len(ext_plugin.host.requests) == 1
+    assert ext_plugin.search_torrents(site={"id": 2, "domain": "https://passthepopcorn.me/"}, keyword="tt0133093") == []
+    assert len(ext_plugin.host.requests) == 1  # 未再次发请求！
