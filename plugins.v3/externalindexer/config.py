@@ -142,6 +142,7 @@ class Config:
     proxy_url: str = ""
     timeout: int = 20
     extra_min_interval: float = 0.0
+    tier1_browse_cache_hours: int = 24
     credentials: dict[str, SiteCredential] = field(default_factory=dict)
 
     @staticmethod
@@ -175,6 +176,10 @@ class Config:
         extra_min_interval = 0.0 if raw_extra in (None, "") else float(raw_extra)
         if extra_min_interval < 0 or extra_min_interval > 60:
             raise ValueError("extra_min_interval 应在 0～60 秒之间")
+        raw_cache_h = raw.get("tier1_browse_cache_hours", 24)
+        tier1_browse_cache_hours = 24 if raw_cache_h in (None, "") else int(raw_cache_h)
+        if not 1 <= tier1_browse_cache_hours <= 168:
+            raise ValueError("tier1_browse_cache_hours 应在 1～168 小时之间")
 
         credentials: dict[str, SiteCredential] = {}
         for spec in SITE_SPECS:
@@ -196,6 +201,7 @@ class Config:
             proxy_url=proxy_url,
             timeout=timeout,
             extra_min_interval=extra_min_interval,
+            tier1_browse_cache_hours=tier1_browse_cache_hours,
             credentials=credentials,
         )
 

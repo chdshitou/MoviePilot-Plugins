@@ -3,7 +3,12 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from dataclasses import asdict
 from datetime import datetime
+import inspect
+import json
+from pathlib import Path
+import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -27,7 +32,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.1.3"
+    plugin_version = "0.1.4"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -43,6 +48,7 @@ class ExternalIndexer(PluginBase):
         self._registered_domains: set[str] = set()
         self._site_records: dict[str, dict[str, Any]] = {}
         self._recent_logs: deque[str] = deque(maxlen=40)
+        self._browse_cache: dict[str, dict[str, Any]] = {}
 
     def _log(self, level: str, message: str) -> None:
         """同时写入 MoviePilot 插件日志与插件页内存日志环，确保在任何界面都可见且已脱敏。"""
@@ -170,7 +176,7 @@ class ExternalIndexer(PluginBase):
         return []
 
     def get_form(self):
-        return form()
+        return form(enabled_sites=self.cfg.enabled_sites, select_all=self.cfg.select_all_sites)
 
     def get_module(self) -> Dict[str, Any]:
         """接管宿主检索方法；仅处理本插件托管站点，其他站点原样放行。"""
@@ -265,7 +271,8 @@ class ExternalIndexer(PluginBase):
         return TorrentInfo(**kwargs)
 
     def _search_single_site(self, site_key: str, site: dict, keyword: str = None,
-                            mtype: Any = None, page: Optional[int] = 0, **kwargs) -> List[Any]:
+                            mtype: Any = None, page: Optional[int] = 0,
+                            _return_parsed: bool = False, **kwargs) -> Any:
         spec = SITE_MAP[site_key]
         base_cred = self.cfg.credentials[site_key]
         # 若插件内未填 Cookie/API Key，自动回退读取站点管理中的值（兼容 CookieCloud）
@@ -304,7 +311,8 @@ class ExternalIndexer(PluginBase):
                     return []
                 parsed = parse_response(spec, cred, domain, body)
                 self._log("info", f"{spec.short} 检索「{query.effective_term() or '*'}」返回 {len(parsed)} 条结果")
-                return [self._to_torrent_info(item, site or {}, spec.name) for item in parsed]
+                torrents = [self._to_torrent_info(item, site or {}, spec.name) for item in parsed]
+                return (torrents, parsed) if _return_parsed else torrents
         except SafetyBlockedError as err:
             self._log("warning", redact(str(err), secrets))
             return []
@@ -359,20 +367,90 @@ class ExternalIndexer(PluginBase):
             self.search_torrents, site=site, keyword=keyword, mtype=mtype, page=page, sites=sites, **kwargs
         )
 
+    def _cache_file(self) -> Optional[Path]:
+        if hasattr(self, "get_data_path"):
+            try:
+                root = Path(self.get_data_path())
+                root.mkdir(parents=True, exist_ok=True)
+                return root / "browse_cache.json"
+            except Exception:
+                return None
+        return None
+
+    def _load_browse_cache(self, site_key: str) -> Optional[list[ParsedTorrent]]:
+        ttl = self.cfg.tier1_browse_cache_hours * 3600
+        entry = self._browse_cache.get(site_key)
+        if not entry:
+            path = self._cache_file()
+            if path and path.is_file():
+                try:
+                    disk = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(disk, dict):
+                        self._browse_cache.update(disk)
+                        entry = self._browse_cache.get(site_key)
+                except Exception:
+                    entry = None
+        if not entry:
+            return None
+        if time.time() - float(entry.get("at", 0)) > ttl:
+            return None
+        return [ParsedTorrent(**row) for row in entry.get("items", []) if isinstance(row, dict)]
+
+    def _save_browse_cache(self, site_key: str, items: list[ParsedTorrent]) -> None:
+        self._browse_cache[site_key] = {
+            "at": time.time(),
+            "items": [asdict(item) for item in items],
+        }
+        path = self._cache_file()
+        if path:
+            try:
+                path.write_text(json.dumps(self._browse_cache, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+
+    @staticmethod
+    def _is_manual_site_browse() -> bool:
+        """判断当前 refresh_torrents 是否由用户在前端点击「站点管理 → 浏览资源」发起。"""
+        try:
+            for frame_info in inspect.stack()[1:25]:
+                filename = (frame_info.filename or "").replace("\\", "/").lower()
+                func = (frame_info.function or "").lower()
+                if "api/endpoints/site" in filename or func in ("site_resource", "async_browse", "browse"):
+                    return True
+        except Exception:
+            return False
+        return False
+
     def refresh_torrents(self, site: Optional[dict] = None, keyword: str = None,
                          cat: Any = None, page: Optional[int] = 0,
-                         mtype: Any = None, **kwargs) -> Optional[List[Any]]:
-        """站点资源浏览入口：Tier 1 大站禁止空关键词扫首页；Tier 2/3 允许第 0 页受限频保护浏览。"""
+                         mtype: Any = None, _manual_browse: Optional[bool] = None, **kwargs) -> Optional[List[Any]]:
+        """站点资源浏览入口：Tier 1 大站仅手动点开首页时请求官方 API 并缓存多天，后台定时任务绝不发请求。"""
         if not site:
             return []
         site_key = self._resolve_managed_key(site)
         if not site_key:
             return None
         spec = SITE_MAP[site_key]
-        if spec.tier == "tier1_api" and not str(keyword or "").strip():
-            self._log("info", f"安全护栏已拦截大站 {spec.short} 的无关键词首页扫描（仅允许按需搜索）")
-            return []
-        if int(page or 0) > 0 and not str(keyword or "").strip():
+        has_keyword = bool(str(keyword or "").strip())
+        if spec.tier == "tier1_api" and not has_keyword:
+            if int(page or 0) > 0:
+                return []
+            cached = self._load_browse_cache(site_key)
+            if cached is not None:
+                self._log("info", f"{spec.short} 命中首页本地缓存（{len(cached)} 条，有效期 {self.cfg.tier1_browse_cache_hours}h，未请求站点）")
+                return [self._to_torrent_info(item, site, spec.name) for item in cached]
+            is_manual = self._is_manual_site_browse() if _manual_browse is None else _manual_browse
+            if not is_manual:
+                self._log("info", f"安全护栏已拦截大站 {spec.short} 的后台定时首页扫描（仅手动点开时触发）")
+                return []
+            results = self._search_single_site(site_key, site, keyword="", mtype=mtype, page=0, _return_parsed=True, **kwargs)
+            if isinstance(results, tuple):
+                torrents, parsed = results
+                if parsed:
+                    self._save_browse_cache(site_key, parsed)
+                return torrents
+            return results
+        if int(page or 0) > 0 and not has_keyword:
             return []
         return self._search_single_site(site_key, site, keyword=keyword, mtype=mtype, page=page, **kwargs)
 
@@ -383,8 +461,10 @@ class ExternalIndexer(PluginBase):
             return []
         if not self._resolve_managed_key(site):
             return None
+        is_manual = self._is_manual_site_browse()
         return await asyncio.to_thread(
-            self.refresh_torrents, site=site, keyword=keyword, cat=cat, page=page, mtype=mtype, **kwargs
+            self.refresh_torrents, site=site, keyword=keyword, cat=cat, page=page,
+            mtype=mtype, _manual_browse=is_manual, **kwargs
         )
 
     def api_status(self, principal=Depends(require_admin)) -> dict:

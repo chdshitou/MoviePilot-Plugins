@@ -88,13 +88,20 @@ def test_catalog_contains_exact_15_sites_without_tl_or_zhuque():
 def test_forms_round_trip_and_strict_proxy_validation():
     components, defaults = form()
     assert components[0]["component"] == "VForm"
-    assert len(components[0]["content"]) == 4  # 4 个分块 VCard
+    # 未启用站点时仅展示顶部基础卡片 + 提示条
+    assert len(components[0]["content"]) == 2
+    # 仅启用 2 个站点时展示基础卡片 + 2 张独立站点卡片
+    two_form, _ = form(enabled_sites=["ptp", "acm"])
+    assert len(two_form[0]["content"]) == 3
+    # 全选时展示基础卡片 + 15 张独立站点卡片
+    all_form, _ = form(select_all=True)
+    assert len(all_form[0]["content"]) == 16
     cfg = Config.parse(defaults)
-    assert not cfg.enabled and not cfg.enabled_sites
+    assert not cfg.enabled and not cfg.enabled_sites and cfg.tier1_browse_cache_hours == 24
     with pytest.raises(ValueError):
         Config.parse({"proxy_url": "ftp://bad.proxy"})
-    valid = Config.parse({"enabled": True, "enabled_sites": ["ptp", "btn"], "proxy_url": "socks5://127.0.0.1:1080"})
-    assert valid.proxy_url == "socks5://127.0.0.1:1080"
+    valid = Config.parse({"enabled": True, "enabled_sites": ["ptp", "btn"], "proxy_url": "socks5://127.0.0.1:1080", "tier1_browse_cache_hours": 72})
+    assert valid.proxy_url == "socks5://127.0.0.1:1080" and valid.tier1_browse_cache_hours == 72
     all_cfg = Config.parse({"enabled": True, "select_all_sites": True, "timeout": "", "extra_min_interval": ""})
     assert len(all_cfg.enabled_sites) == 15 and all_cfg.timeout == 20 and all_cfg.extra_min_interval == 0.0
 
@@ -308,3 +315,18 @@ def test_plugin_hooks_only_managed_sites_and_blocks_refresh(ext_plugin):
     }}]}))
     browsed = ext_plugin.refresh_torrents(site={"id": 101, "domain": "eiga.moi"}, page=0)
     assert len(browsed) == 1 and browsed[0]["title"] == "Asian.Film.2026.1080p"
+
+    # Tier 1 大站：后台调用拦截，手动点开触发官方 API 并写入持久化缓存（再次访问直接命中缓存不发请求）
+    ext_plugin.init_plugin({"enabled": True, "enabled_sites": ["btn"], "btn_api_key": "b1", "tier1_browse_cache_hours": 72})
+    ext_plugin.host.requests.clear()
+    ext_plugin.host.next_response = (200, json.dumps({"result": {"torrents": {"1": {
+        "GroupID": "5", "TorrentID": "6", "Series": "CachedShow", "GroupName": "S01",
+        "ReleaseName": "CachedShow.S01.1080p", "DownloadURL": "https://broadcasthe.net/dl/6",
+        "Size": 5000, "Seeders": 20, "Leechers": 1, "Snatched": 100, "Time": 1700000000,
+    }}}}))
+    assert ext_plugin.refresh_torrents(site={"id": 101, "domain": "broadcasthe.net"}, _manual_browse=False) == []
+    assert len(ext_plugin.host.requests) == 0
+    first = ext_plugin.refresh_torrents(site={"id": 101, "domain": "broadcasthe.net"}, _manual_browse=True)
+    assert len(first) == 1 and len(ext_plugin.host.requests) == 1
+    second = ext_plugin.refresh_torrents(site={"id": 101, "domain": "broadcasthe.net"}, _manual_browse=True)
+    assert len(second) == 1 and len(ext_plugin.host.requests) == 1  # 命中缓存，未再次请求！
