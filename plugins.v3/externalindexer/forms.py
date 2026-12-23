@@ -61,7 +61,7 @@ def form(enabled_sites: Optional[Iterable[str]] = None):
             field("proxy_url", "专用固定代理地址（推荐）", md=8,
                   hint="例如 http://127.0.0.1:7890 或 socks5://...；留空使用系统代理。"),
             field("extra_min_interval", "额外请求间隔（秒）", type="number", md=4,
-                  hint="在硬安全下限上叠加的保守间隔（0～60）。"),
+                  hint="在硬安全下限上叠加的保守间隔（0～3600）。"),
         ],
     )
 

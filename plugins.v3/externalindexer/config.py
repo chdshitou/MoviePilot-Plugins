@@ -166,17 +166,20 @@ class Config:
         enabled_sites = [s for s in dict.fromkeys(str(x).strip().lower() for x in selected) if s in SITE_MAP]
         proxy_url = safe_proxy_url(raw.get("proxy_url", ""))
         raw_timeout = raw.get("timeout", 20)
-        timeout = 20 if raw_timeout in (None, "") else int(raw_timeout)
-        if not 5 <= timeout <= 60:
-            raise ValueError("timeout 应在 5～60 秒之间")
+        try:
+            timeout = 20 if raw_timeout in (None, "") else max(5, min(120, int(float(raw_timeout))))
+        except (TypeError, ValueError):
+            timeout = 20
         raw_extra = raw.get("extra_min_interval", 0.0)
-        extra_min_interval = 0.0 if raw_extra in (None, "") else float(raw_extra)
-        if extra_min_interval < 0 or extra_min_interval > 60:
-            raise ValueError("extra_min_interval 应在 0～60 秒之间")
+        try:
+            extra_min_interval = 0.0 if raw_extra in (None, "") else max(0.0, min(3600.0, float(raw_extra)))
+        except (TypeError, ValueError):
+            extra_min_interval = 0.0
         raw_cache_h = raw.get("tier1_browse_cache_hours", 24)
-        tier1_browse_cache_hours = 24 if raw_cache_h in (None, "") else int(raw_cache_h)
-        if not 1 <= tier1_browse_cache_hours <= 168:
-            raise ValueError("tier1_browse_cache_hours 应在 1～168 小时之间")
+        try:
+            tier1_browse_cache_hours = 24 if raw_cache_h in (None, "") else max(1, min(168, int(float(raw_cache_h))))
+        except (TypeError, ValueError):
+            tier1_browse_cache_hours = 24
 
         credentials: dict[str, SiteCredential] = {}
         for spec in SITE_SPECS:
