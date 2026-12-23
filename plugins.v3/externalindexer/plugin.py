@@ -32,7 +32,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.1.5"
+    plugin_version = "0.1.6"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -310,7 +310,11 @@ class ExternalIndexer(PluginBase):
                     self._log("warning", f"{spec.short} 已触发熔断冷却：{reason}")
                     return []
                 parsed = parse_response(spec, cred, domain, body)
-                self._log("info", f"{spec.short} 检索「{query.effective_term() or '*'}」返回 {len(parsed)} 条结果")
+                if not parsed and spec.tier == "tier3_html":
+                    tr_count = body.lower().count("<tr") if body else 0
+                    self._log("warning", f"{spec.short} 返回 HTTP {status}（{len(body)} 字节，约 {tr_count} 行表格）但未解析出种子，请检查 Cookie 是否有效或页面结构")
+                else:
+                    self._log("info", f"{spec.short} 检索「{query.effective_term() or '*'}」返回 {len(parsed)} 条结果")
                 torrents = [self._to_torrent_info(item, site or {}, spec.name) for item in parsed]
                 return (torrents, parsed) if _return_parsed else torrents
         except SafetyBlockedError as err:

@@ -280,27 +280,51 @@ def test_ipt_unclosed_html5_table_rows_parse_correctly():
 def test_hdf_gazelle_grouped_table_includes_parent_title_and_imdb():
     cred = SiteCredential(cookie="session=abc")
     hdf_html = """
-    <table class="torrent_table">
-      <tr class="group" id="group_100">
-        <td><a href="torrents.php?id=100">Clayface</a> [2026] <a href="https://www.imdb.com/title/tt34890576/">IMDb</a></td>
+    <table class="torrent_table cats browse_torrent_table grouping" id="torrent_table">
+      <tr class="group">
+        <td class="center"><div id="showimg_25877"></div></td>
+        <td class="big_info">
+          <div class="group_info clear">
+            <a href="torrents.php?id=25877" title="Voir le groupe de torrents">Clayface</a> [2026] <span>[Film]</span>
+            <div class="db-links-container">
+              <a href="https://www.imdb.com/title/tt34890576/" data-imdb-id="tt34890576">IMDb</a>
+            </div>
+          </div>
+        </td>
+        <td class="number_column">19.82 GB (Max)</td>
+        <td class="number_column">140</td>
+        <td class="number_column">151</td>
+        <td class="number_column">0</td>
       </tr>
-      <tr class="group_torrent">
-        <td><a href="torrents.php?id=100&amp;torrentid=78518">HEVC / 2160p / VFI / VO / StFR / RM / -50%</a></td>
-        <td>[ <a href="torrents.php?action=download&amp;id=78518">T</a> ]</td>
-        <td>67.45 GB</td>
-        <td>12</td>
-        <td>8</td>
-        <td>1</td>
+      <tr class="group_torrent groupid_25877 edition_abc">
+        <td colspan="2">
+          <span>[
+            <a href="torrents.php?action=download&amp;id=78518&amp;authkey=aaa&amp;torrent_pass=bbb" title="Télécharger">T</a>
+            | <a href="torrents.php?action=download&amp;id=78518&amp;authkey=aaa&amp;torrent_pass=bbb&amp;usetoken=1" title="Jeton Freeleech">FL</a>
+            | <a href="torrents.php?torrentid=78518" title="Permalien">P</a> ]
+          </span>
+          <span class="torrent_info">
+            <a href="torrents.php?media=WEB-DL">WEB-DL</a> ►
+            <a href="torrents.php?id=25877&amp;torrentid=78518#torrent78518">
+              H265 / 2160p / VFF / VO / StFR / ATVP / HDR / HDR10+ / DV / -50%
+            </a>
+          </span>
+        </td>
+        <td class="number_column nobr">18.85 GB</td>
+        <td class="number_column">50</td>
+        <td class="number_column">45</td>
+        <td class="number_column">0</td>
       </tr>
     </table>
     """
     rows = parse_response(SITE_MAP["hdf"], cred, "https://hdf.world", hdf_html)
     assert len(rows) == 1
+    assert "Permalien" not in rows[0].title
     assert "Clayface (2026)" in rows[0].title
-    assert "HEVC / 2160p" in rows[0].title
+    assert "WEB-DL" in rows[0].title and "H265 / 2160p" in rows[0].title
     assert rows[0].imdb_id == "tt34890576"
     assert rows[0].downloadvolumefactor == 0.5
-    assert rows[0].grabs == 12 and rows[0].seeders == 8 and rows[0].peers == 1
+    assert rows[0].grabs == 50 and rows[0].seeders == 45 and rows[0].peers == 0
 
 
 def test_forms_use_short_names_only():

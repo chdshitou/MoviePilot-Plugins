@@ -776,20 +776,40 @@ def _parse_gazelle_html_table(body: str, spec: SiteSpec, domain: str) -> list[Pa
         row_cls = row["class"].lower()
         if "group" in row_cls and "group_torrent" not in row_cls:
             continue
+        gid_cls_m = re.search(r"\bgroupid_(\d+)\b", row_cls)
         links = row["links"]
         dl_link = next((l["href"] for l in links if re.search(r"action=download|download\.php", l["href"], re.I)), "")
+        # 严格跳过 Permalien（title="Permalien" / text="P" / "PL"）以及 T/FL/DL 按钮链接，选真正的版本详情链
+        ignore_titles = {"permalien", "permalink", "télécharger", "download", "jeton freeleech", "view torrent", "torrent"}
+        ignore_texts = {"p", "pl", "t", "dl", "fl"}
         detail_obj = next((
             l for l in links
             if re.search(r"torrents\.php\?[^#]*torrentid=\d+", l["href"], re.I)
             and "action=download" not in l["href"].lower()
+            and (l["title"] or "").strip().lower() not in ignore_titles
+            and (l["text"] or "").strip().lower() not in ignore_texts
+            and len((l["text"] or "").strip()) >= 4
         ), None)
+        if not detail_obj:
+            detail_obj = next((
+                l for l in links
+                if re.search(r"torrents\.php\?[^#]*\bid=\d+[^#]*torrentid=\d+", l["href"], re.I)
+                and "action=download" not in l["href"].lower()
+                and (l["text"] or "").strip().lower() not in ignore_texts
+            ), None)
         if not dl_link or not detail_obj:
             continue
         gid_m = re.search(r"torrents\.php\?[^#]*?(?:[?&]|\b)id=(\d+)", detail_obj["href"], re.I)
-        gid = row.get("group_id") or (gid_m.group(1) if gid_m else "")
+        gid = row.get("group_id") or (gid_cls_m.group(1) if gid_cls_m else "") or (gid_m.group(1) if gid_m else "")
         spec_text = (detail_obj["text"] or "").strip()
+        media_link = next((
+            (l["text"] or "").strip() for l in links
+            if "media=" in l["href"].lower() and (l["text"] or "").strip()
+        ), "")
+        if media_link and media_link.lower() not in spec_text.lower():
+            spec_text = f"{media_link} / {spec_text}" if spec_text else media_link
         attr_title = (detail_obj["title"] or "").strip()
-        if attr_title.lower() in ("view torrent", "download", "torrent"):
+        if attr_title.lower() in ignore_titles:
             attr_title = ""
         parent_title = group_titles.get(gid, "")
         # 主标题优先：完整发布名属性 > 父组片名 + 版本规格 > 文本自身
