@@ -19,12 +19,13 @@
   "ExternalIndexer": {
     "name": "外站索引扩展",
     "description": "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED/HD-F/HD-Space/HD-T/IPT/BlueBird 等 15 个外站，官方 API 优先、强制限频与异常熔断。",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "icon": "spider.png",
     "author": "chdshitou",
     "level": 1,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v0.2.1": "移除独立的中文浏览页（方案二），保持插件轻量精简，专注 15 站安全索引与原生 MP 集成。",
       "v0.2.0": "新增「外站中文浏览页」（DouBan-Info-for-PT 风格）：复用宿主 TMDB/豆瓣识别并带 30 天本地缓存，免浏览器脚本直接展示中文片名、评分、海报、简介、演职员、复制下载链接与原站跳转；支持管理员登录鉴权与按站点筛选。",
       "v0.1.7": "适配 BlueBird 新版 div/ARIA 列表页（<div class='tt-r' role='row'>）与 windows-1251 俄文编码解码，完整解析片名、体积、做种/下载/完成数与金/银促销。",
       "v0.1.6": "修复 HD-F 将 Permalien/P 固定链接误选为标题的 Bug，精准拼接父组片名、年份、media 片源与规格；为 Tier3 HTML 站点补充空结果诊断日志（字节数与表格行数）。",
