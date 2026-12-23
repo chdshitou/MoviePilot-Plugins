@@ -39,23 +39,34 @@ class Host:
         helper.add_indexer(domain, indexer)
 
     def sync_site_record(self, domain: str, url: str, name: str, proxy: bool,
-                         timeout: int, plugin_name: str, site_key: str) -> tuple[Optional[int], str]:
-        """将启用站点写入宿主 SiteOper 站点表，使其出现在站点管理与搜索站点下拉列表中。"""
+                         timeout: int, plugin_name: str, site_key: str,
+                         cookie: str = "", apikey: str = "", token: str = "",
+                         ua: str = "", limit_interval: int = 3600,
+                         limit_count: int = 60, limit_seconds: int = 5) -> tuple[Optional[int], str]:
+        """将启用站点及凭据/流控参数同步写入宿主 SiteOper，确保站点管理与插件配置完全一致。"""
         site_oper_cls = symbol(("app.db.site_oper",), "SiteOper")
         oper = site_oper_cls()
         site = oper.get_by_domain(domain)
         note_patch = {"managed_by": plugin_name, "site_key": site_key}
+        effective_ua = ua or getattr(settings, "USER_AGENT", "") or ""
         if not site:
             payload = {
                 "name": name,
                 "domain": domain,
                 "url": url,
-                "pri": 0,
+                "pri": 1,
                 "public": 0,
+                "cookie": cookie or None,
+                "ua": effective_ua or None,
+                "apikey": apikey or None,
+                "token": token or None,
                 "proxy": 1 if proxy else 0,
                 "rss": "",
                 "render": 0,
-                "timeout": timeout,
+                "limit_interval": int(limit_interval),
+                "limit_count": int(limit_count),
+                "limit_seconds": int(limit_seconds),
+                "timeout": int(timeout),
                 "is_active": True,
                 "note": note_patch,
             }
@@ -64,13 +75,27 @@ class Host:
             return (int(site.id) if site and getattr(site, "id", None) else None), "created"
         note = getattr(site, "note", None)
         merged_note = {**(note if isinstance(note, dict) else {}), **note_patch}
-        changes = {}
-        if getattr(site, "name", None) != name:
-            changes["name"] = name
-        if getattr(site, "url", None) != url:
-            changes["url"] = url
-        if note != merged_note:
-            changes["note"] = merged_note
+        desired = {
+            "name": name,
+            "url": url,
+            "proxy": 1 if proxy else 0,
+            "timeout": int(timeout),
+            "limit_interval": int(limit_interval),
+            "limit_count": int(limit_count),
+            "limit_seconds": int(limit_seconds),
+            "is_active": True,
+            "note": merged_note,
+        }
+        # 插件内填写了凭据时同步覆盖到站点管理；未填写时保留站点管理已有值（如 CookieCloud 同步的 Cookie）
+        if cookie:
+            desired["cookie"] = cookie
+        if apikey:
+            desired["apikey"] = apikey
+        if token:
+            desired["token"] = token
+        if effective_ua and not getattr(site, "ua", None):
+            desired["ua"] = effective_ua
+        changes = {k: v for k, v in desired.items() if getattr(site, k, None) != v}
         if changes:
             oper.update(site.id, changes)
             return int(site.id), "updated"

@@ -47,9 +47,9 @@ def ext_plugin(monkeypatch):
         def add_indexer(self, domain, indexer):
             self.registered.append((domain, indexer))
 
-        def sync_site_record(self, domain, url, name, proxy, timeout, plugin_name, site_key):
+        def sync_site_record(self, domain, url, name, proxy, timeout, plugin_name, site_key, **kwargs):
             site_id = 100 + len(self.synced) + 1
-            self.synced.append((site_id, domain, name, site_key))
+            self.synced.append((site_id, domain, name, site_key, kwargs))
             return site_id, "created"
 
         def notify_sites_updated(self, plugin_name):
@@ -95,6 +95,8 @@ def test_forms_round_trip_and_strict_proxy_validation():
         Config.parse({"proxy_url": "ftp://bad.proxy"})
     valid = Config.parse({"enabled": True, "enabled_sites": ["ptp", "btn"], "proxy_url": "socks5://127.0.0.1:1080"})
     assert valid.proxy_url == "socks5://127.0.0.1:1080"
+    all_cfg = Config.parse({"enabled": True, "select_all_sites": True, "timeout": "", "extra_min_interval": ""})
+    assert len(all_cfg.enabled_sites) == 15 and all_cfg.timeout == 20 and all_cfg.extra_min_interval == 0.0
 
 
 def test_safety_guard_enforces_hourly_cap_short_window_and_cooldown():
@@ -278,8 +280,12 @@ def test_plugin_hooks_only_managed_sites_and_blocks_refresh(ext_plugin):
     assert ext_plugin.search_torrents(site={"id": 2, "domain": "https://passthepopcorn.me/"}, keyword="tt0133093") == []
     assert len(ext_plugin.host.requests) == 1  # 未再次发请求！
 
-    # 验证 SiteOper 站点表同步、事件通知与 V3 插件资源源（site=None + sites=[id]）过滤
+    # 验证 SiteOper 站点表同步、凭据/流控透传、事件通知、内嵌日志与 V3 site=None 检索
     assert len(ext_plugin.host.synced) == 2 and ext_plugin.host.notified == 1
+    assert ext_plugin.host.synced[0][4]["apikey"] == "k1" and ext_plugin.host.synced[0][4]["token"] == "u1"
+    assert ext_plugin.host.synced[0][4]["limit_interval"] == 3600 and ext_plugin.host.synced[0][4]["limit_count"] == 60
+    assert len(ext_plugin._recent_logs) >= 2
+    assert len(ext_plugin.get_page()) == 2
     btn_id = ext_plugin._site_records["btn"]["id"]
     ext_plugin.host.next_response = (200, json.dumps({"result": {"torrents": {"1": {
         "GroupID": "5", "TorrentID": "6", "Series": "Test", "GroupName": "S01",

@@ -19,12 +19,13 @@
   "ExternalIndexer": {
     "name": "外站索引扩展",
     "description": "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED/HD-F/HD-Space/HD-T/IPT/BlueBird 等 15 个外站，官方 API 优先、强制限频与异常熔断。",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "icon": "spider.png",
     "author": "chdshitou",
     "level": 1,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v0.1.2": "表单按所需凭据类型（API Key / 用户名+Passkey / Cookie）分组并新增“全选全部 15 个站点”开关；同步 cookie/apikey/token/ua/proxy/流控参数至站点管理表；插件页内嵌实时脱敏运行日志。",
       "v0.1.1": "自动将启用站点同步到 MoviePilot 站点表（SiteOper）并发送 SiteUpdated 事件，使其直接出现在站点管理与搜索站点选择器中；适配 V3 插件资源源 site=None 聚合搜索并补齐初始化/检索日志。",
       "v0.1.0": "首版：按站号安全第一原则原生适配 15 个外站（官方 API 优先、串行限频、自动熔断、禁用扫首页、完整 MP V3 字段映射）。"
     },

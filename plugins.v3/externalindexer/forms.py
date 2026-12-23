@@ -1,13 +1,18 @@
-"""外站索引扩展：分块 VCard 配置表单（按安全等级分层展示）。"""
+"""外站索引扩展：按所需凭据类型分组的分块 VCard 配置表单。"""
 from __future__ import annotations
 
-from .config import SITE_SPECS
+from .config import SITE_MAP, SITE_SPECS
+
+API_KEY_SITES = ("ptp", "btn", "bhd", "blu", "acm", "ant", "red")
+USER_PASSKEY_SITES = ("hdb", "fl")
+COOKIE_SITES = ("ar", "hdf", "hdspace", "hdt", "ipt", "bluebird")
 
 
 def form():
-    """构建分块 VCard 配置表单：全局与固定代理、Tier 1 大站、Tier 2 API 站、Tier 3 HTML 站。"""
+    """构建分块 VCard 配置表单：全局与全选、API Key 类、Username+Passkey 类、Cookie 类。"""
     defaults: dict = {
         "enabled": False,
+        "select_all_sites": False,
         "enabled_sites": [],
         "proxy_url": "",
         "timeout": 20,
@@ -39,25 +44,34 @@ def form():
             ],
         )
 
-    tier_labels = {"tier1_api": "Tier1 官方API", "tier2_api": "Tier2 官方API", "tier3_html": "Tier3 Cookie"}
+    auth_badge = {}
+    for k in API_KEY_SITES:
+        auth_badge[k] = "API Key"
+    for k in USER_PASSKEY_SITES:
+        auth_badge[k] = "用户名+Passkey"
+    for k in COOKIE_SITES:
+        auth_badge[k] = "Cookie"
+
     site_items = [
-        dict(title=f"{s.short} · {s.name}（{tier_labels[s.tier]} · {s.categories}）", value=s.key)
+        dict(title=f"{s.short} · {s.name}（{auth_badge[s.key]} · {s.categories}）", value=s.key)
         for s in SITE_SPECS
     ]
 
     global_card = section(
-        "全局开关、固定代理与启用站点",
-        "站号安全第一：所有站点强制串行限频、遇 429/403/CF 盾自动熔断、默认禁止后台扫首页。建议配置固定出口代理。",
+        "基础设置、全选站点与固定代理",
+        "所有站点均强制串行限频、遇 429/403/CF 盾自动熔断、默认禁止后台扫首页；保存后凭据与流控会自动同步到“站点管理”。",
         [
-            field("enabled", "启用插件", "VSwitch", md=4),
-            field("timeout", "请求超时（秒）", type="number", md=4, hint="5～60，默认 20。"),
-            field("extra_min_interval", "额外请求间隔（秒）", type="number", md=4,
-                  hint="在硬安全下限上叠加的保守间隔（0～60），只会更安全。"),
+            field("enabled", "启用插件", "VSwitch", md=3),
+            field("select_all_sites", "全选全部 15 个站点", "VSwitch", md=3,
+                  hint="开启后自动启用全部 15 个站点，无需逐个勾选。"),
+            field("timeout", "请求超时（秒）", type="number", md=3, hint="5～60，默认 20。"),
+            field("extra_min_interval", "额外请求间隔（秒）", type="number", md=3,
+                  hint="在硬安全下限上叠加的保守间隔（0～60）。"),
+            field("enabled_sites", "指定启用的站点（未开启全选时生效）", "VSelect", site_items,
+                  multiple=True, chips=True, md=12,
+                  hint="仅选中的站点会同步到站点管理并接管搜索；TL 与朱雀请直接使用 MoviePilot 原生适配。"),
             field("proxy_url", "专用固定代理地址（推荐）", md=12,
                   hint="例如 http://127.0.0.1:7890 或 socks5://...；留空使用系统代理。切勿对 PTP/BTN 使用自动切节点的机场。"),
-            field("enabled_sites", "启用接入的站点", "VSelect", site_items,
-                  multiple=True, chips=True, md=12,
-                  hint="仅选中的站点会注册到系统索引器并接管检索；TL 与朱雀请直接使用 MoviePilot 原生适配。"),
         ],
     )
 
@@ -70,36 +84,39 @@ def form():
         "cookie": ("Cookie", "password"),
     }
 
-    def tier_fields(tier: str) -> list[dict]:
+    def group_fields(keys: tuple[str, ...]) -> list[dict]:
         cols: list[dict] = []
-        for spec in SITE_SPECS:
-            if spec.tier != tier:
-                continue
-            for auth in spec.auth_fields:
+        for key in keys:
+            spec = SITE_MAP[key]
+            fields_for_site = spec.auth_fields
+            # 单字段站点（如纯 Cookie 或纯 API Key）一行占 6 列，双字段站点成对并排更整齐
+            for idx, auth in enumerate(fields_for_site):
                 label_text, input_type = auth_labels[auth]
                 cols.append(field(
                     f"{spec.key}_{auth}",
-                    f"{spec.short} · {label_text}",
+                    f"{spec.short}（{spec.name}）· {label_text}",
                     type=input_type,
-                    hint=spec.note if auth == spec.auth_fields[0] else "",
+                    hint=spec.note if idx == 0 else "",
                     md=6,
                 ))
         return cols
 
-    tier1_card = section(
-        "Tier 1 · 珍贵大站凭据（PTP / BTN / HDB / BHD）",
-        "100% 走官方 API，绝不抓 HTML、绝不扫首页；每站硬限 ≤60 次/小时、串行间隔 ≥5 秒。",
-        tier_fields("tier1_api"),
-    )
-    tier2_card = section(
-        "Tier 2 · 官方 API 站凭据（BLU / ACM / FL / ANT / AR / RED）",
-        "走 Unit3D / FileList / Gazelle 官方 JSON 接口；RED 额外遵循 ≤4 次/10 秒短窗限频。",
-        tier_fields("tier2_api"),
-    )
-    tier3_card = section(
-        "Tier 3 · Cookie HTML 站凭据（HD-F / HD-Space / HD-T / IPT / BlueBird）",
-        "保守低频检索（≤40 次/小时、间隔 ≥5 秒），遇 403 或 Cloudflare 盾自动熔断冷却。",
-        tier_fields("tier3_html"),
+    api_key_card = section(
+        "API Key / Token 类站点（免 Cookie）",
+        "涵盖 PTP / BTN / BHD / BLU / ACM / ANT / RED：填写官方 API Key / Token 即可，绝不抓取网页。",
+        group_fields(API_KEY_SITES),
     )
 
-    return [dict(component="VForm", content=[global_card, tier1_card, tier2_card, tier3_card])], defaults
+    passkey_card = section(
+        "Username + Passkey 类站点（免 Cookie）",
+        "涵盖 HDB / FL：填写站点用户名与 Passkey，直接调用官方 JSON API。",
+        group_fields(USER_PASSKEY_SITES),
+    )
+
+    cookie_card = section(
+        "Cookie 类站点",
+        "涵盖 AR / HD-F / HD-Space / HD-T / IPT / BlueBird：填写浏览器 Cookie，保存后会自动同步至“站点管理”。",
+        group_fields(COOKIE_SITES),
+    )
+
+    return [dict(component="VForm", content=[global_card, api_key_card, passkey_card, cookie_card])], defaults

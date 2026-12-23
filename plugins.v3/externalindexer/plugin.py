@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -10,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from .adapters import AdapterError, ParsedTorrent, SearchQuery, build_request, parse_response
 from .compat import Host, MediaSource, PluginBase, TorrentInfo, logger, require_admin, settings
-from .config import Config, SITE_MAP, SITE_SPECS, site_key_from_domain
+from .config import Config, SITE_MAP, SITE_SPECS, SiteCredential, site_key_from_domain
 from .forms import form
 from .safety import SafetyBlockedError, SafetyGuard, is_cloudflare_or_block_html, redact
 
@@ -25,7 +27,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.1.1"
+    plugin_version = "0.1.2"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -40,9 +42,22 @@ class ExternalIndexer(PluginBase):
         self.error = ""
         self._registered_domains: set[str] = set()
         self._site_records: dict[str, dict[str, Any]] = {}
+        self._recent_logs: deque[str] = deque(maxlen=40)
+
+    def _log(self, level: str, message: str) -> None:
+        """同时写入 MoviePilot 插件日志与插件页内存日志环，确保在任何界面都可见且已脱敏。"""
+        safe = redact(message, self.cfg.all_secrets())
+        line = f"【{self.plugin_name}】{safe}"
+        ts = datetime.now().strftime("%H:%M:%S")
+        self._recent_logs.appendleft(f"[{ts}] [{level.upper()}] {safe}")
+        log_fn = getattr(logger, level, None) or getattr(logger, "info")
+        try:
+            log_fn(line)
+        except Exception:
+            pass
 
     def init_plugin(self, config: Optional[dict] = None):
-        """解析配置、重建安全护栏并将已启用站点注册到宿主 SitesHelper 与 SiteOper。"""
+        """解析配置、重建安全护栏并将已启用站点与凭据同步到宿主 SitesHelper 与 SiteOper。"""
         try:
             cfg = Config.parse(config)
             self.cfg = cfg
@@ -51,22 +66,25 @@ class ExternalIndexer(PluginBase):
             if cfg.enabled and cfg.enabled_sites:
                 self._register_indexers()
                 names = ", ".join(SITE_MAP[k].short for k in cfg.enabled_sites)
-                logger.info(
-                    f"【{self.plugin_name}】初始化完成，已启用 {len(cfg.enabled_sites)} 个站点：{names}"
-                )
+                self._log("info", f"初始化完成，已启用 {len(cfg.enabled_sites)} 个站点：{names}")
             elif cfg.enabled:
-                logger.info(f"【{self.plugin_name}】插件已启用，但尚未勾选任何站点")
-        except (ValueError, TypeError) as err:
-            self.error = str(err)
-            logger.error(f"【{self.plugin_name}】配置无效：{self.error}")
+                self._log("info", "插件已启用，但尚未勾选任何站点（可打开“全选全部 15 个站点”或手动勾选）")
+            else:
+                self._log("info", "插件当前处于未启用状态")
+        except Exception as err:
+            self.error = redact(str(err), self.cfg.all_secrets())
+            self._log("error", f"配置加载失败：{self.error}")
 
     def _register_indexers(self):
-        """将已启用站点以裸域名注册进 SitesHelper，并同步写入宿主 SiteOper 站点表。"""
+        """将已启用站点以裸域名注册进 SitesHelper，并将凭据与流控参数同步写入 SiteOper。"""
         self._registered_domains.clear()
         self._site_records.clear()
-        created = updated = 0
+        created = updated = unchanged = 0
+        policies = self.cfg.policies()
         for site_key in self.cfg.enabled_sites:
             spec = SITE_MAP[site_key]
+            cred = self.cfg.credentials[site_key]
+            policy = policies[site_key]
             domain_url = self.cfg.effective_domain(site_key)
             bare_domain = (urlsplit(domain_url).hostname or "").lower()
             if not bare_domain:
@@ -90,8 +108,7 @@ class ExternalIndexer(PluginBase):
                 self.host.add_indexer(bare_domain, indexer)
                 self._registered_domains.add(bare_domain)
             except Exception as err:
-                safe_msg = redact(str(err), self.cfg.all_secrets())
-                logger.warning(f"【{self.plugin_name}】注册索引器 {spec.short} 失败：{safe_msg}")
+                self._log("warning", f"注册索引器 {spec.short} 失败：{err}")
             site_id: Optional[int] = None
             if hasattr(self.host, "sync_site_record"):
                 try:
@@ -103,14 +120,22 @@ class ExternalIndexer(PluginBase):
                         timeout=self.cfg.timeout,
                         plugin_name=self.plugin_name,
                         site_key=site_key,
+                        cookie=cred.cookie,
+                        apikey=cred.api_key or cred.passkey,
+                        token=cred.api_user or cred.username or cred.rss_key,
+                        ua=getattr(settings, "USER_AGENT", "") or "",
+                        limit_interval=3600,
+                        limit_count=policy.max_per_hour,
+                        limit_seconds=int(policy.min_interval_sec),
                     )
                     if action == "created":
                         created += 1
                     elif action == "updated":
                         updated += 1
+                    else:
+                        unchanged += 1
                 except Exception as err:
-                    safe_msg = redact(str(err), self.cfg.all_secrets())
-                    logger.warning(f"【{self.plugin_name}】同步站点表 {spec.short} 失败：{safe_msg}")
+                    self._log("warning", f"同步站点表 {spec.short} 失败：{err}")
             self._site_records[site_key] = {
                 "id": site_id,
                 "name": display_name,
@@ -118,14 +143,17 @@ class ExternalIndexer(PluginBase):
                 "url": domain_url + "/",
                 "site_key": site_key,
                 "proxy": bool(self.cfg.proxy_url),
+                "cookie": cred.cookie,
+                "apikey": cred.api_key or cred.passkey,
+                "token": cred.api_user or cred.username or cred.rss_key,
             }
+        self._log("info", f"站点管理同步结果：新增 {created}、更新 {updated}、无变更 {unchanged}")
         if created or updated:
-            logger.info(f"【{self.plugin_name}】同步站点管理表完成：新增 {created} 个、更新 {updated} 个")
             if hasattr(self.host, "notify_sites_updated"):
                 try:
                     self.host.notify_sites_updated(self.plugin_name)
                 except Exception as err:
-                    logger.warning(f"【{self.plugin_name}】通知站点刷新失败：{err}")
+                    self._log("warning", f"通知站点刷新失败：{err}")
 
     def get_state(self) -> bool:
         return self.cfg.enabled and bool(self.cfg.enabled_sites) and not self.error
@@ -153,7 +181,7 @@ class ExternalIndexer(PluginBase):
         }
 
     def get_page(self) -> list[dict]:
-        """展示各启用站点的实时限频配额与熔断冷却状态（全部脱敏）。"""
+        """展示各启用站点的实时限频配额、熔断状态及最近运行日志（全部脱敏）。"""
         snap = self.guard.status_snapshot()
         rows = []
         for site_key in self.cfg.enabled_sites:
@@ -166,15 +194,25 @@ class ExternalIndexer(PluginBase):
             )
             rows.append(dict(
                 component="VListItem",
-                props={"title": f"{spec.short} ({spec.name}) · {spec.tier}", "subtitle": status_text},
+                props={"title": f"{spec.short} ({spec.name})", "subtitle": status_text},
             ))
         if not rows:
-            rows.append(dict(component="VCardText", text="尚未启用任何外站，请在插件设置中选择站点并填写凭据。"))
-        return [dict(component="VCard", content=[
-            dict(component="VAlert", props={"type": "error" if self.error else "info", "variant": "tonal"},
-                 text=self.error or "安全护栏已生效：所有外站均强制串行限频、禁用自动扫首页，遇 429/403/CF 盾自动熔断。"),
-            dict(component="VList", content=rows),
-        ])]
+            rows.append(dict(component="VCardText", text="尚未启用任何外站，请在插件设置中勾选站点或开启全选。"))
+        log_items = [
+            dict(component="VListItem", props={"subtitle": entry})
+            for entry in list(self._recent_logs)[:20]
+        ] or [dict(component="VCardText", text="暂无运行日志，保存配置或执行搜索后会实时显示在这里。")]
+        return [
+            dict(component="VCard", props={"class": "mb-4"}, content=[
+                dict(component="VAlert", props={"type": "error" if self.error else "info", "variant": "tonal"},
+                     text=self.error or "安全护栏已生效：所有外站均强制串行限频、禁用自动扫首页，遇 429/403/CF 盾自动熔断。"),
+                dict(component="VList", content=rows),
+            ]),
+            dict(component="VCard", content=[
+                dict(component="VCardTitle", props={"class": "text-subtitle-1 font-weight-bold"}, text="最近运行日志（脱敏）"),
+                dict(component="VList", content=log_items),
+            ]),
+        ]
 
     def _resolve_managed_key(self, site: Optional[dict]) -> Optional[str]:
         """判断传入的 site 是否属于本插件托管；非托管站点返回 None 交还宿主处理。"""
@@ -228,7 +266,17 @@ class ExternalIndexer(PluginBase):
     def _search_single_site(self, site_key: str, site: dict, keyword: str = None,
                             mtype: Any = None, page: Optional[int] = 0, **kwargs) -> List[Any]:
         spec = SITE_MAP[site_key]
-        cred = self.cfg.credentials[site_key]
+        base_cred = self.cfg.credentials[site_key]
+        # 若插件内未填 Cookie/API Key，自动回退读取站点管理中的值（兼容 CookieCloud）
+        cred = SiteCredential(
+            api_user=base_cred.api_user or str(site.get("token") or "").strip(),
+            api_key=base_cred.api_key or str(site.get("apikey") or "").strip(),
+            username=base_cred.username or str(site.get("token") or "").strip(),
+            passkey=base_cred.passkey or str(site.get("apikey") or "").strip(),
+            rss_key=base_cred.rss_key,
+            cookie=base_cred.cookie or str(site.get("cookie") or "").strip(),
+            domain=base_cred.domain,
+        )
         domain = self.cfg.effective_domain(site_key)
         query = SearchQuery(
             keyword=str(keyword or ""),
@@ -242,7 +290,7 @@ class ExternalIndexer(PluginBase):
         try:
             req = build_request(spec, cred, domain, query)
         except AdapterError as err:
-            logger.warning(f"【{self.plugin_name}】{redact(str(err), secrets)}")
+            self._log("warning", redact(str(err), secrets))
             return []
 
         try:
@@ -251,24 +299,24 @@ class ExternalIndexer(PluginBase):
                 if status == 0 or is_cloudflare_or_block_html(body, status):
                     reason = f"HTTP {status or '网络异常'}（疑似限流或风控拦截）"
                     self.guard.trip_cooldown(site_key, reason, secrets)
-                    logger.warning(f"【{self.plugin_name}】{spec.short} 已触发熔断冷却：{reason}")
+                    self._log("warning", f"{spec.short} 已触发熔断冷却：{reason}")
                     return []
                 parsed = parse_response(spec, cred, domain, body)
-                logger.info(f"【{self.plugin_name}】{spec.short} 检索「{query.effective_term() or '*'}」返回 {len(parsed)} 条结果")
+                self._log("info", f"{spec.short} 检索「{query.effective_term() or '*'}」返回 {len(parsed)} 条结果")
                 return [self._to_torrent_info(item, site or {}, spec.name) for item in parsed]
         except SafetyBlockedError as err:
-            logger.warning(f"【{self.plugin_name}】{redact(str(err), secrets)}")
+            self._log("warning", redact(str(err), secrets))
             return []
         except AdapterError as err:
             safe_msg = redact(str(err), secrets)
             if err.should_cooldown:
                 self.guard.trip_cooldown(site_key, safe_msg, secrets)
-            logger.warning(f"【{self.plugin_name}】{spec.short} 解析失败：{safe_msg}")
+            self._log("warning", f"{spec.short} 解析失败：{safe_msg}")
             return []
         except Exception as err:
             safe_msg = redact(f"{type(err).__name__}: {err}", secrets)
             self.guard.trip_cooldown(site_key, safe_msg, secrets)
-            logger.warning(f"【{self.plugin_name}】{spec.short} 请求异常并触发冷却：{safe_msg}")
+            self._log("warning", f"{spec.short} 请求异常并触发冷却：{safe_msg}")
             return []
 
     def search_torrents(self, site: Optional[dict] = None, keyword: str = None,

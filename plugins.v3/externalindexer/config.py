@@ -136,27 +136,42 @@ class SiteCredential:
 class Config:
     """插件配置；任何用户参数都不能放宽站点硬安全下限。"""
     enabled: bool = False
+    select_all_sites: bool = False
     enabled_sites: list[str] = field(default_factory=list)
     proxy_url: str = ""
     timeout: int = 20
     extra_min_interval: float = 0.0
     credentials: dict[str, SiteCredential] = field(default_factory=dict)
 
+    @staticmethod
+    def _parse_bool(val: Any, name: str) -> bool:
+        if isinstance(val, bool):
+            return val
+        if val is None or val == "":
+            return False
+        if isinstance(val, (int, float)) and val in (0, 1):
+            return bool(val)
+        raise ValueError(f"{name} 必须是开关值")
+
     @classmethod
     def parse(cls, raw: Optional[dict]) -> Config:
         raw = dict(raw or {})
-        enabled = raw.get("enabled", False)
-        if not isinstance(enabled, bool):
-            raise ValueError("enabled 必须是开关值")
-        selected = raw.get("enabled_sites") or []
-        if isinstance(selected, str):
-            selected = [x.strip().lower() for x in selected.split(",") if x.strip()]
-        enabled_sites = [s for s in dict.fromkeys(str(x).strip().lower() for x in selected) if s in SITE_MAP]
+        enabled = cls._parse_bool(raw.get("enabled", False), "enabled")
+        select_all_sites = cls._parse_bool(raw.get("select_all_sites", False), "select_all_sites")
+        if select_all_sites:
+            enabled_sites = [s.key for s in SITE_SPECS]
+        else:
+            selected = raw.get("enabled_sites") or []
+            if isinstance(selected, str):
+                selected = [x.strip().lower() for x in selected.split(",") if x.strip()]
+            enabled_sites = [s for s in dict.fromkeys(str(x).strip().lower() for x in selected) if s in SITE_MAP]
         proxy_url = safe_proxy_url(raw.get("proxy_url", ""))
-        timeout = int(raw.get("timeout", 20))
+        raw_timeout = raw.get("timeout", 20)
+        timeout = 20 if raw_timeout in (None, "") else int(raw_timeout)
         if not 5 <= timeout <= 60:
             raise ValueError("timeout 应在 5～60 秒之间")
-        extra_min_interval = float(raw.get("extra_min_interval", 0.0))
+        raw_extra = raw.get("extra_min_interval", 0.0)
+        extra_min_interval = 0.0 if raw_extra in (None, "") else float(raw_extra)
         if extra_min_interval < 0 or extra_min_interval > 60:
             raise ValueError("extra_min_interval 应在 0～60 秒之间")
 
@@ -175,6 +190,7 @@ class Config:
             credentials[k] = cred
         return cls(
             enabled=enabled,
+            select_all_sites=select_all_sites,
             enabled_sites=enabled_sites,
             proxy_url=proxy_url,
             timeout=timeout,
