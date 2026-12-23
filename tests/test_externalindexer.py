@@ -39,11 +39,21 @@ def ext_plugin(monkeypatch):
     class Host:
         def __init__(self):
             self.registered = []
+            self.synced = []
+            self.notified = 0
             self.requests = []
             self.next_response = (200, "{}")
 
         def add_indexer(self, domain, indexer):
             self.registered.append((domain, indexer))
+
+        def sync_site_record(self, domain, url, name, proxy, timeout, plugin_name, site_key):
+            site_id = 100 + len(self.synced) + 1
+            self.synced.append((site_id, domain, name, site_key))
+            return site_id, "created"
+
+        def notify_sites_updated(self, plugin_name):
+            self.notified += 1
 
         def execute_request(self, req, timeout=20, proxy_url=""):
             self.requests.append((req, timeout, proxy_url))
@@ -267,3 +277,14 @@ def test_plugin_hooks_only_managed_sites_and_blocks_refresh(ext_plugin):
     assert len(ext_plugin.host.requests) == 1
     assert ext_plugin.search_torrents(site={"id": 2, "domain": "https://passthepopcorn.me/"}, keyword="tt0133093") == []
     assert len(ext_plugin.host.requests) == 1  # 未再次发请求！
+
+    # 验证 SiteOper 站点表同步、事件通知与 V3 插件资源源（site=None + sites=[id]）过滤
+    assert len(ext_plugin.host.synced) == 2 and ext_plugin.host.notified == 1
+    btn_id = ext_plugin._site_records["btn"]["id"]
+    ext_plugin.host.next_response = (200, json.dumps({"result": {"torrents": {"1": {
+        "GroupID": "5", "TorrentID": "6", "Series": "Test", "GroupName": "S01",
+        "ReleaseName": "Test.S01.1080p", "DownloadURL": "https://broadcasthe.net/dl/6",
+        "Size": 5000, "Seeders": 20, "Leechers": 1, "Snatched": 100, "Time": 1700000000,
+    }}}}))
+    v3_results = ext_plugin.search_torrents(site=None, keyword="Test", sites=[btn_id])
+    assert len(v3_results) == 1 and v3_results[0]["title"] == "Test.S01.1080p"
