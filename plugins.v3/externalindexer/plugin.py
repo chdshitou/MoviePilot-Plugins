@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from .adapters import AdapterError, ParsedTorrent, SearchQuery, build_request, parse_response
 from .compat import Host, MediaSource, PluginBase, TorrentInfo, logger, require_admin, settings
 from .config import Config, SITE_MAP, SITE_SPECS, SiteCredential, site_key_from_domain
+from .enrich import NativeSubtitleEnricher
 from .forms import form
 from .safety import SafetyBlockedError, SafetyGuard, is_cloudflare_or_block_html, redact
 
@@ -32,7 +33,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.2.1"
+    plugin_version = "0.2.2"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -49,6 +50,21 @@ class ExternalIndexer(PluginBase):
         self._site_records: dict[str, dict[str, Any]] = {}
         self._recent_logs: deque[str] = deque(maxlen=40)
         self._browse_cache: dict[str, dict[str, Any]] = {}
+        self._enricher: Optional[NativeSubtitleEnricher] = None
+
+    def _get_enricher(self) -> NativeSubtitleEnricher:
+        if self._enricher is None:
+            cache_path = None
+            if hasattr(self, "get_data_path"):
+                try:
+                    cache_path = Path(self.get_data_path()) / "media_meta_cache.json"
+                except Exception:
+                    cache_path = None
+            self._enricher = NativeSubtitleEnricher(
+                cache_path=cache_path,
+                lookup_fn=getattr(self.host, "lookup_media", None),
+            )
+        return self._enricher
 
     def _log(self, level: str, message: str) -> None:
         """同时写入 MoviePilot 插件日志与插件页内存日志环，确保在任何界面都可见且已脱敏。"""
@@ -176,7 +192,7 @@ class ExternalIndexer(PluginBase):
         return []
 
     def get_form(self):
-        return form(enabled_sites=self.cfg.enabled_sites, select_all=self.cfg.select_all_sites)
+        return form(enabled_sites=self.cfg.enabled_sites)
 
     def get_module(self) -> Dict[str, Any]:
         """接管宿主检索方法；仅处理本插件托管站点，其他站点原样放行。"""
@@ -315,6 +331,8 @@ class ExternalIndexer(PluginBase):
                     self._log("warning", f"{spec.short} 返回 HTTP {status}（{len(body)} 字节，约 {tr_count} 行表格）但未解析出种子，请检查 Cookie 是否有效或页面结构")
                 else:
                     self._log("info", f"{spec.short} 检索「{query.effective_term() or '*'}」返回 {len(parsed)} 条结果")
+                    if parsed and self.cfg.enrich_cn_info:
+                        self._get_enricher().enrich(parsed)
                     if parsed and not query.effective_term():
                         self._save_browse_cache(site_key, parsed)
                 torrents = [self._to_torrent_info(item, site or {}, spec.name) for item in parsed]

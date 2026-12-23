@@ -105,6 +105,41 @@ class Host:
         """通知宿主刷新站点与搜索下拉列表。"""
         eventmanager.send_event(EventType.SiteUpdated, {"plugin_id": plugin_name})
 
+    def lookup_media(self, imdb_id: str = "", tmdb_id: str = "", title: str = "", kind: str = "") -> dict[str, Any]:
+        """复用宿主 MediaChain（数据源 A）识别中文片名、评分与简介，零额外配置且不触发豆瓣反爬。"""
+        try:
+            chain_cls = symbol(("app.chain.media",), "MediaChain")
+            media_type_cls = symbol(("app.schemas.types",), "MediaType")
+            chain = chain_cls()
+            mtype = media_type_cls.TV if kind == "电视剧" else (media_type_cls.MOVIE if kind == "电影" else None)
+            media = None
+            if tmdb_id and str(tmdb_id).isdigit():
+                media = chain.recognize_media(
+                    mtype=mtype,
+                    media_source=getattr(MediaSource, "TheMovieDb", None) or getattr(MediaSource, "TMDB", None),
+                    media_id=str(tmdb_id),
+                )
+            if not media and imdb_id:
+                media = chain.recognize_media(
+                    mtype=mtype,
+                    media_source=getattr(MediaSource, "IMDb", None) or getattr(MediaSource, "IMDB", None),
+                    media_id=str(imdb_id),
+                )
+            if not media and title and hasattr(chain, "recognize_by_title"):
+                media = chain.recognize_by_title(title)
+            if not media:
+                return {}
+            src = str(getattr(getattr(media, "source", None), "value", getattr(media, "source", "")) or "").lower()
+            return dict(
+                cn_title=str(getattr(media, "title", "") or ""),
+                year=str(getattr(media, "year", "") or ""),
+                rating=getattr(media, "vote_average", None),
+                rating_source="douban" if "douban" in src else "tmdb",
+                overview=str(getattr(media, "overview", "") or ""),
+            )
+        except Exception:
+            return {}
+
     def execute_request(self, req: RequestSpec, timeout: int = 20, proxy_url: str = "") -> tuple[int, str]:
         """发送单次 HTTP 请求；优先使用插件独立的固定代理，绝不走随机代理池。"""
         request_cls = symbol(("app.sdk.network", "app.utils.http"), "RequestUtils")

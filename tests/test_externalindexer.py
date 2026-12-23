@@ -88,22 +88,22 @@ def test_catalog_contains_exact_15_sites_without_tl_or_zhuque():
 def test_forms_round_trip_and_strict_proxy_validation():
     components, defaults = form()
     assert components[0]["component"] == "VForm"
-    # 未启用站点时仅展示顶部基础卡片 + 提示条
+    # 基础卡片 + 15 站折叠面板卡片（不再有全选开关）
     assert len(components[0]["content"]) == 2
-    # 仅启用 2 个站点时展示基础卡片 + 2 张独立站点卡片
-    two_form, _ = form(enabled_sites=["ptp", "acm"])
-    assert len(two_form[0]["content"]) == 3
-    # 全选时展示基础卡片 + 15 张独立站点卡片
-    all_form, _ = form(select_all=True)
-    assert len(all_form[0]["content"]) == 16
+    assert "select_all_sites" not in defaults
+    panels = components[0]["content"][1]["content"][1]["content"][0]["content"]
+    assert len(panels) == 15
+    # 已启用的站点自动排到最前并标明（已启用）
+    ordered_form, _ = form(enabled_sites=["hdf", "bluebird"])
+    ordered_panels = ordered_form[0]["content"][1]["content"][1]["content"][0]["content"]
+    assert ordered_panels[0]["content"][0]["text"] == "HD-F（已启用）"
+    assert ordered_panels[1]["content"][0]["text"] == "BlueBird（已启用）"
     cfg = Config.parse(defaults)
-    assert not cfg.enabled and not cfg.enabled_sites and cfg.tier1_browse_cache_hours == 24
+    assert not cfg.enabled and not cfg.enabled_sites and cfg.enrich_cn_info is True and cfg.tier1_browse_cache_hours == 24
     with pytest.raises(ValueError):
         Config.parse({"proxy_url": "ftp://bad.proxy"})
     valid = Config.parse({"enabled": True, "enabled_sites": ["ptp", "btn"], "proxy_url": "socks5://127.0.0.1:1080", "tier1_browse_cache_hours": 72})
     assert valid.proxy_url == "socks5://127.0.0.1:1080" and valid.tier1_browse_cache_hours == 72
-    all_cfg = Config.parse({"enabled": True, "select_all_sites": True, "timeout": "", "extra_min_interval": ""})
-    assert len(all_cfg.enabled_sites) == 15 and all_cfg.timeout == 20 and all_cfg.extra_min_interval == 0.0
 
 
 def test_safety_guard_enforces_hourly_cap_short_window_and_cooldown():
@@ -366,8 +366,31 @@ def test_forms_use_short_names_only():
     cards, _ = form(enabled_sites=["ptp", "hdf"])
     items = cards[0]["content"][0]["content"][1]["content"][0]["content"][4]["content"][0]["props"]["items"]
     assert all("·" not in item["title"] and "(" not in item["title"] for item in items)
-    assert cards[0]["content"][1]["content"][0]["content"][0]["text"] == "PTP"
-    assert cards[0]["content"][2]["content"][0]["content"][0]["text"] == "HD-F"
+    panels = cards[0]["content"][1]["content"][1]["content"][0]["content"]
+    assert panels[0]["content"][0]["text"] == "PTP（已启用）"
+    assert panels[1]["content"][0]["text"] == "HD-F（已启用）"
+
+
+def test_native_subtitle_enricher_writes_cn_info_and_caches(tmp_path):
+    from externalindexer.adapters import ParsedTorrent
+    from externalindexer.enrich import NativeSubtitleEnricher
+
+    calls = []
+
+    def fake_lookup(imdb_id="", tmdb_id="", title="", kind=""):
+        calls.append((imdb_id, title))
+        return {"cn_title": "泥面人", "year": "2026", "rating": 8.1, "rating_source": "tmdb", "overview": "一个关于变身与复仇的科幻惊悚故事。"}
+
+    enricher = NativeSubtitleEnricher(cache_path=tmp_path / "meta.json", lookup_fn=fake_lookup, sync_limit=5, bg_interval_sec=0)
+    t1 = ParsedTorrent(title="Clayface (2026) · WEB-DL / 2160p", enclosure="https://ex/dl/1", imdb_id="tt34890576", category="电影")
+    enricher.enrich([t1], now=1_000_000.0)
+    assert "泥面人 (2026)｜★8.1｜一个关于变身与复仇的科幻惊悚故事。" in t1.description
+    assert "TMDB 8.1" in t1.labels
+    # 第二次直接命中 30 天缓存，不再调用 lookup_fn
+    t2 = ParsedTorrent(title="Clayface (2026) · WEB-DL / 1080p", enclosure="https://ex/dl/2", imdb_id="tt34890576", category="电影")
+    enricher.enrich([t2], now=1_000_120.0)
+    assert "泥面人 (2026)" in t2.description
+    assert len(calls) == 1
 
 
 def test_plugin_hooks_only_managed_sites_and_blocks_refresh(ext_plugin):

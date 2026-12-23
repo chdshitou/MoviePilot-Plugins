@@ -137,8 +137,8 @@ class SiteCredential:
 class Config:
     """插件配置；任何用户参数都不能放宽站点硬安全下限。"""
     enabled: bool = False
-    select_all_sites: bool = False
     enabled_sites: list[str] = field(default_factory=list)
+    enrich_cn_info: bool = True
     proxy_url: str = ""
     timeout: int = 20
     extra_min_interval: float = 0.0
@@ -159,14 +159,11 @@ class Config:
     def parse(cls, raw: Optional[dict]) -> Config:
         raw = dict(raw or {})
         enabled = cls._parse_bool(raw.get("enabled", False), "enabled")
-        select_all_sites = cls._parse_bool(raw.get("select_all_sites", False), "select_all_sites")
-        if select_all_sites:
-            enabled_sites = [s.key for s in SITE_SPECS]
-        else:
-            selected = raw.get("enabled_sites") or []
-            if isinstance(selected, str):
-                selected = [x.strip().lower() for x in selected.split(",") if x.strip()]
-            enabled_sites = [s for s in dict.fromkeys(str(x).strip().lower() for x in selected) if s in SITE_MAP]
+        enrich_cn_info = cls._parse_bool(raw.get("enrich_cn_info", True), "enrich_cn_info")
+        selected = raw.get("enabled_sites") or []
+        if isinstance(selected, str):
+            selected = [x.strip().lower() for x in selected.split(",") if x.strip()]
+        enabled_sites = [s for s in dict.fromkeys(str(x).strip().lower() for x in selected) if s in SITE_MAP]
         proxy_url = safe_proxy_url(raw.get("proxy_url", ""))
         raw_timeout = raw.get("timeout", 20)
         timeout = 20 if raw_timeout in (None, "") else int(raw_timeout)
@@ -196,8 +193,8 @@ class Config:
             credentials[k] = cred
         return cls(
             enabled=enabled,
-            select_all_sites=select_all_sites,
             enabled_sites=enabled_sites,
+            enrich_cn_info=enrich_cn_info,
             proxy_url=proxy_url,
             timeout=timeout,
             extra_min_interval=extra_min_interval,
