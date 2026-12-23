@@ -631,66 +631,177 @@ def _parse_gazelle_json(body: str, spec: SiteSpec, domain: str) -> list[ParsedTo
 # ---------------------------------------------------------------------------
 
 class _RowExtractor(HTMLParser):
-    """提取 HTML 表格中每行的单元格文本与全部 <a> 链接，零第三方依赖。"""
+    """提取 HTML 表格中每行的单元格文本与全部 <a> 链接，兼容 HTML5 省略 </td>/</tr> 的写法。"""
 
     def __init__(self):
-        super().__init__()
+        super().__init__(convert_charrefs=True)
         self.rows: list[dict[str, Any]] = []
-        self._in_tr = False
-        self._in_td = False
-        self._in_a = False
-        self._cur_row: Optional[dict[str, Any]] = None
+        self._stack: list[dict[str, Any]] = []
         self._cur_cell_text: list[str] = []
         self._cur_link: Optional[dict[str, str]] = None
 
+    def _current_row(self) -> Optional[dict[str, Any]]:
+        return self._stack[-1] if self._stack else None
+
+    def _flush_cell(self, row: dict[str, Any]) -> None:
+        if row.get("_in_td"):
+            row["cells"].append(" ".join("".join(self._cur_cell_text).split()))
+            row["_in_td"] = False
+            self._cur_cell_text = []
+
+    def _flush_link(self, row: dict[str, Any]) -> None:
+        if self._cur_link is not None:
+            self._cur_link["text"] = " ".join(self._cur_link["text"].split())
+            row["links"].append(self._cur_link)
+            self._cur_link = None
+
+    def _flush_row(self) -> None:
+        if not self._stack:
+            return
+        row = self._stack.pop()
+        self._flush_link(row)
+        self._flush_cell(row)
+        if row["cells"] and row["links"]:
+            self.rows.append({
+                "class": row["class"],
+                "id": row["id"],
+                "group_id": row["group_id"],
+                "cells": row["cells"],
+                "links": row["links"],
+            })
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]):
         attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "table":
+            # 嵌套表格开始前不破坏外层，直接通过 _stack 隔离
+            return
         if tag == "tr":
-            self._in_tr = True
-            self._cur_row = {"class": attr_map.get("class", ""), "cells": [], "links": []}
-        elif tag in ("td", "th") and self._in_tr:
-            self._in_td = True
-            self._cur_cell_text = []
-        elif tag == "a" and self._in_tr:
-            self._in_a = True
-            self._cur_link = {"href": attr_map.get("href", ""), "title": attr_map.get("title", ""), "text": ""}
+            # 遇到新 <tr> 且栈顶同层级没有闭合时先刷出上一行（兼容 IPT 等无 </tr> 写法）
+            if self._stack and self._stack[-1].get("_table_depth", 0) == 0:
+                self._flush_row()
+            self._stack.append({
+                "class": attr_map.get("class", ""),
+                "id": attr_map.get("id", ""),
+                "group_id": attr_map.get("group-id", ""),
+                "cells": [],
+                "links": [],
+                "_in_td": False,
+                "_table_depth": 0,
+            })
+        elif tag in ("td", "th"):
+            row = self._current_row()
+            if row is not None:
+                self._flush_link(row)
+                self._flush_cell(row)
+                row["_in_td"] = True
+                self._cur_cell_text = []
+        elif tag == "a":
+            row = self._current_row()
+            if row is not None:
+                self._flush_link(row)
+                self._cur_link = {
+                    "href": attr_map.get("href", ""),
+                    "title": attr_map.get("title", ""),
+                    "class": attr_map.get("class", ""),
+                    "text": "",
+                }
 
     def handle_data(self, data: str):
-        if self._in_td:
+        row = self._current_row()
+        if row is not None and row.get("_in_td"):
             self._cur_cell_text.append(data)
-        if self._in_a and self._cur_link is not None:
+        if self._cur_link is not None:
             self._cur_link["text"] += data
 
     def handle_endtag(self, tag: str):
-        if tag == "a" and self._in_a and self._cur_row is not None and self._cur_link is not None:
-            self._cur_link["text"] = " ".join(self._cur_link["text"].split())
-            self._cur_row["links"].append(self._cur_link)
-            self._in_a = False
-            self._cur_link = None
-        elif tag in ("td", "th") and self._in_td and self._cur_row is not None:
-            self._cur_row["cells"].append(" ".join("".join(self._cur_cell_text).split()))
-            self._in_td = False
-            self._cur_cell_text = []
-        elif tag == "tr" and self._in_tr and self._cur_row is not None:
-            if self._cur_row["cells"] and self._cur_row["links"]:
-                self.rows.append(self._cur_row)
-            self._in_tr = False
-            self._cur_row = None
+        row = self._current_row()
+        if tag == "a" and row is not None:
+            self._flush_link(row)
+        elif tag in ("td", "th") and row is not None:
+            self._flush_cell(row)
+        elif tag == "tr":
+            self._flush_row()
+
+    def close(self):
+        super().close()
+        while self._stack:
+            self._flush_row()
 
 
-def _parse_html_table(body: str, spec: SiteSpec, domain: str) -> list[ParsedTorrent]:
+def _parse_gazelle_html_table(body: str, spec: SiteSpec, domain: str) -> list[ParsedTorrent]:
+    """解析 HD-F 等 Gazelle 分组/扁平 HTML 列表，将组行片名、年份与 IMDb 合并到每个版本种子。"""
     parser = _RowExtractor()
     parser.feed(body or "")
-    out: list[ParsedTorrent] = []
+    parser.close()
     base = domain.rstrip("/") + "/"
+    group_titles: dict[str, str] = {}
+    group_imdb: dict[str, str] = {}
+    out: list[ParsedTorrent] = []
+
+    # 第一遍：收集所有 Gazelle 组行（tr.group 或无 torrentid 的 torrents.php?id=...）的片名与 IMDb
     for row in parser.rows:
+        row_cls = row["class"].lower()
         links = row["links"]
-        dl_link = next((l["href"] for l in links if re.search(r"download\.php|action=download|/download/", l["href"], re.I)), "")
-        detail_link_obj = next((l for l in links if re.search(r"details\.php|torrents\.php\?id=|/t/\d+|torrent-details|torrent_details", l["href"], re.I)
-                                and "action=download" not in l["href"].lower() and (l["text"] or l["title"])), None)
-        if not dl_link or not detail_link_obj:
+        gid = row.get("group_id") or ""
+        if not gid:
+            for l in links:
+                m = re.search(r"torrents\.php\?[^#]*?(?:[?&]|\b)id=(\d+)", l["href"], re.I)
+                if m and "action=download" not in l["href"].lower():
+                    gid = m.group(1)
+                    break
+        if not gid:
             continue
-        title = (detail_link_obj["text"] or detail_link_obj["title"]).strip()
+        is_group_row = "group_torrent" not in row_cls and ("group" in row_cls or not any(
+            "torrentid=" in l["href"].lower() for l in links
+        ))
+        if not is_group_row:
+            continue
+        for l in links:
+            href = l["href"]
+            if "torrents.php?" in href.lower() and "torrentid=" not in href.lower() and "action=download" not in href.lower():
+                text = (l["text"] or "").strip()
+                if text and text.lower() not in ("view torrent", "dl", "fl", "t"):
+                    year_m = re.search(r"[\[(](19\d{2}|20\d{2})[\])]", " ".join(row["cells"]))
+                    title = text
+                    if year_m and year_m.group(1) not in title:
+                        title = f"{title} ({year_m.group(1)})"
+                    group_titles[gid] = title
+                    break
+        imdb_m = re.search(r"tt\d{6,9}", " ".join(l["href"] for l in links), re.I)
+        if imdb_m:
+            group_imdb[gid] = imdb_m.group(0).lower()
+
+    # 第二遍：提取具体种子行，补全主片名
+    for row in parser.rows:
+        row_cls = row["class"].lower()
+        if "group" in row_cls and "group_torrent" not in row_cls:
+            continue
+        links = row["links"]
+        dl_link = next((l["href"] for l in links if re.search(r"action=download|download\.php", l["href"], re.I)), "")
+        detail_obj = next((
+            l for l in links
+            if re.search(r"torrents\.php\?[^#]*torrentid=\d+", l["href"], re.I)
+            and "action=download" not in l["href"].lower()
+        ), None)
+        if not dl_link or not detail_obj:
+            continue
+        gid_m = re.search(r"torrents\.php\?[^#]*?(?:[?&]|\b)id=(\d+)", detail_obj["href"], re.I)
+        gid = row.get("group_id") or (gid_m.group(1) if gid_m else "")
+        spec_text = (detail_obj["text"] or "").strip()
+        attr_title = (detail_obj["title"] or "").strip()
+        if attr_title.lower() in ("view torrent", "download", "torrent"):
+            attr_title = ""
+        parent_title = group_titles.get(gid, "")
+        # 主标题优先：完整发布名属性 > 父组片名 + 版本规格 > 文本自身
+        if attr_title and len(attr_title) >= len(spec_text):
+            title = attr_title
+            desc = f"{parent_title} · {spec_text}".strip(" ·") if parent_title else spec_text
+        elif parent_title:
+            title = f"{parent_title} · {spec_text}" if spec_text else parent_title
+            desc = spec_text
+        else:
+            title = spec_text
+            desc = ""
         if not title:
             continue
         cells = row["cells"]
@@ -699,7 +810,74 @@ def _parse_html_table(body: str, spec: SiteSpec, domain: str) -> list[ParsedTorr
             if re.search(r"\d+(?:\.\d+)?\s*(?:[KMGT]i?B)", c, re.I):
                 size_bytes = _parse_size_bytes(c)
                 break
-        # 尾部常见连续纯数字列：[grabs, seeders, leechers] 或 [seeders, leechers, grabs]
+        nums = [_to_int(c) for c in cells if re.fullmatch(r"[\d,]+", c)]
+        # Gazelle 表格尾部标准顺序：[snatches, seeders, leechers]
+        grabs = nums[-3] if len(nums) >= 3 else 0
+        seeders = nums[-2] if len(nums) >= 2 else (nums[-1] if nums else 0)
+        peers = nums[-1] if len(nums) >= 2 else 0
+        row_text = (" ".join(cells) + " " + spec_text + " " + row_cls).lower()
+        dl_factor = 0.0 if any(k in row_text for k in ("freeleech", "100%", "neutral")) else (
+            0.5 if "-50%" in row_text or "50%" in row_text else (0.75 if "-25%" in row_text else 1.0)
+        )
+        imdb_m = re.search(r"tt\d{6,9}", " ".join(l["href"] for l in links), re.I)
+        imdb_id = imdb_m.group(0).lower() if imdb_m else group_imdb.get(gid, "")
+        out.append(ParsedTorrent(
+            title=title,
+            description=desc,
+            enclosure=urljoin(base, dl_link),
+            page_url=urljoin(base, detail_obj["href"]),
+            size=size_bytes,
+            seeders=seeders,
+            peers=peers,
+            grabs=grabs,
+            imdb_id=imdb_id,
+            category=_infer_category(f"{parent_title} {spec_text}"),
+            labels=_extract_common_labels(f"{parent_title} {spec_text}"),
+            downloadvolumefactor=dl_factor,
+            uploadvolumefactor=1.0,
+        ))
+    return out
+
+
+def _parse_html_table(body: str, spec: SiteSpec, domain: str) -> list[ParsedTorrent]:
+    if spec.protocol == "hdf_html":
+        gazelle_rows = _parse_gazelle_html_table(body, spec, domain)
+        if gazelle_rows:
+            return gazelle_rows
+    parser = _RowExtractor()
+    parser.feed(body or "")
+    parser.close()
+    out: list[ParsedTorrent] = []
+    seen_urls: set[str] = set()
+    base = domain.rstrip("/") + "/"
+    for row in parser.rows:
+        links = row["links"]
+        dl_link = next((
+            l["href"] for l in links
+            if re.search(r"download\.php|action=download|/download/", l["href"], re.I)
+        ), "")
+        detail_link_obj = next((
+            l for l in links
+            if re.search(r"details\.php|torrents\.php\?id=|/t/\d+|torrent-details|torrent_details", l["href"], re.I)
+            and "action=download" not in l["href"].lower()
+            and "download.php" not in l["href"].lower()
+            and (l["text"] or l["title"])
+        ), None)
+        if not dl_link or not detail_link_obj:
+            continue
+        title = (detail_link_obj["text"] or detail_link_obj["title"]).strip()
+        if not title or len(title) < 2:
+            continue
+        abs_dl = urljoin(base, dl_link)
+        if abs_dl in seen_urls:
+            continue
+        seen_urls.add(abs_dl)
+        cells = row["cells"]
+        size_bytes = 0
+        for c in cells:
+            if re.search(r"\d+(?:\.\d+)?\s*(?:[KMGT]i?B)", c, re.I):
+                size_bytes = _parse_size_bytes(c)
+                break
         nums = [_to_int(c) for c in cells if re.fullmatch(r"[\d,]+", c)]
         seeders = nums[-2] if len(nums) >= 2 else (nums[-1] if nums else 0)
         peers = nums[-1] if len(nums) >= 2 else 0
@@ -710,7 +888,7 @@ def _parse_html_table(body: str, spec: SiteSpec, domain: str) -> list[ParsedTorr
         out.append(ParsedTorrent(
             title=title,
             description="",
-            enclosure=urljoin(base, dl_link),
+            enclosure=abs_dl,
             page_url=urljoin(base, detail_link_obj["href"]),
             size=size_bytes,
             seeders=seeders,

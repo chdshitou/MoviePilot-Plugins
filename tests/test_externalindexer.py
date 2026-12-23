@@ -262,6 +262,55 @@ def test_tier3_html_adapters_parse_without_external_deps(key):
     assert rows[0].seeders == 18 and rows[0].peers == 3 and rows[0].downloadvolumefactor == 0.0
 
 
+def test_ipt_unclosed_html5_table_rows_parse_correctly():
+    cred = SiteCredential(cookie="uid=1; pass=abc")
+    ipt_html = """
+    <table class="t1"><tbody>
+      <tr><td><a href="/t?qf=all">search</a><td class="al"><a href="/t/7832490">The Odyssey 2026 2160p UHD Blu-ray Remux HDR</a><td><a href="/download.php/7832490/7832490.torrent">DL</a><td>2339<td>166
+      <tr><td><a href="/t?qf=all">search</a><td class="al"><a href="/t/7830995">Musk (2026) 1080p WEBRip</a><td><a href="/download.php/7830995/7830995.torrent">DL</a><td>1980<td>11
+    </tbody></table>
+    """
+    rows = parse_response(SITE_MAP["ipt"], cred, "https://iptorrents.com", ipt_html)
+    assert len(rows) == 2
+    assert rows[0].title == "The Odyssey 2026 2160p UHD Blu-ray Remux HDR"
+    assert rows[0].seeders == 2339 and rows[0].peers == 166
+    assert rows[1].title == "Musk (2026) 1080p WEBRip"
+
+
+def test_hdf_gazelle_grouped_table_includes_parent_title_and_imdb():
+    cred = SiteCredential(cookie="session=abc")
+    hdf_html = """
+    <table class="torrent_table">
+      <tr class="group" id="group_100">
+        <td><a href="torrents.php?id=100">Clayface</a> [2026] <a href="https://www.imdb.com/title/tt34890576/">IMDb</a></td>
+      </tr>
+      <tr class="group_torrent">
+        <td><a href="torrents.php?id=100&amp;torrentid=78518">HEVC / 2160p / VFI / VO / StFR / RM / -50%</a></td>
+        <td>[ <a href="torrents.php?action=download&amp;id=78518">T</a> ]</td>
+        <td>67.45 GB</td>
+        <td>12</td>
+        <td>8</td>
+        <td>1</td>
+      </tr>
+    </table>
+    """
+    rows = parse_response(SITE_MAP["hdf"], cred, "https://hdf.world", hdf_html)
+    assert len(rows) == 1
+    assert "Clayface (2026)" in rows[0].title
+    assert "HEVC / 2160p" in rows[0].title
+    assert rows[0].imdb_id == "tt34890576"
+    assert rows[0].downloadvolumefactor == 0.5
+    assert rows[0].grabs == 12 and rows[0].seeders == 8 and rows[0].peers == 1
+
+
+def test_forms_use_short_names_only():
+    cards, _ = form(enabled_sites=["ptp", "hdf"])
+    items = cards[0]["content"][0]["content"][1]["content"][0]["content"][4]["content"][0]["props"]["items"]
+    assert all("·" not in item["title"] and "(" not in item["title"] for item in items)
+    assert cards[0]["content"][1]["content"][0]["content"][0]["text"] == "PTP"
+    assert cards[0]["content"][2]["content"][0]["content"][0]["text"] == "HD-F"
+
+
 def test_plugin_hooks_only_managed_sites_and_blocks_refresh(ext_plugin):
     ext_plugin.init_plugin({
         "enabled": True,

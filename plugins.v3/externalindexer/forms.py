@@ -44,7 +44,7 @@ def form(enabled_sites: Optional[Iterable[str]] = None, select_all: bool = False
         )
 
     site_items = [
-        dict(title=f"{s.short} · {s.name}（{s.categories}）", value=s.key)
+        dict(title=s.short, value=s.key)
         for s in SITE_SPECS
     ]
 
@@ -97,7 +97,7 @@ def form(enabled_sites: Optional[Iterable[str]] = None, select_all: bool = False
                 label_text, input_type = auth_labels[auth]
                 cols.append(field(f"{spec.key}_{auth}", label_text, type=input_type, md=md_size))
             cards.append(section(
-                f"{spec.short} · {spec.name}",
+                spec.short,
                 f"{spec.domain} · {spec.note}",
                 cols,
             ))

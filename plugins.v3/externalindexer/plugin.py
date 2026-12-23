@@ -32,7 +32,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.1.4"
+    plugin_version = "0.1.5"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -95,7 +95,7 @@ class ExternalIndexer(PluginBase):
             bare_domain = (urlsplit(domain_url).hostname or "").lower()
             if not bare_domain:
                 continue
-            display_name = f"{spec.short} ({spec.name})"
+            display_name = spec.short
             indexer = {
                 "id": f"external_{site_key}",
                 "name": display_name,
@@ -201,7 +201,7 @@ class ExternalIndexer(PluginBase):
             )
             rows.append(dict(
                 component="VListItem",
-                props={"title": f"{spec.short} ({spec.name})", "subtitle": status_text},
+                props={"title": spec.short, "subtitle": status_text},
             ))
         if not rows:
             rows.append(dict(component="VCardText", text="尚未启用任何外站，请在插件设置中勾选站点或开启全选。"))
