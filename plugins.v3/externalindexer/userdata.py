@@ -351,12 +351,21 @@ def _parse_hdt_userdata(body: str) -> ParsedUserData:
 
 
 def _extract_header_scope(raw: str) -> str:
-    """尽量截取顶部状态栏区域，避免正文/种子列表里的 Seeds/Ratio 干扰用户统计。"""
+    """先去掉 <head>/<script>/<style>/<svg> 再截取 <body> 顶部状态栏，避免大段内联 CSS/JS 吃掉截断配额。"""
+    text = raw or ""
+    body_m = re.search(r"<body\b[^>]*>", text, re.I)
+    if body_m:
+        text = text[body_m.start():]
+    text = re.sub(r"<(?:script|style|svg)\b[^>]*>.*?</(?:script|style|svg)>", " ", text, flags=re.S | re.I)
+    # Gazelle 标准顶栏（HD-F / PTP / ANT）优先精准命中 id="userinfo" 区域
+    ui_idx = text.lower().find('id="userinfo"')
+    if ui_idx != -1:
+        return text[max(0, ui_idx - 200):ui_idx + 8000]
     for marker in ('id="torrent_table"', 'class="torrent_table', 'id="torrents"', 'class="mainblock"'):
-        idx = raw.lower().find(marker)
+        idx = text.lower().find(marker)
         if 300 < idx < 60000:
-            return raw[:idx]
-    return raw[:25000]
+            return text[:idx]
+    return text[:30000]
 
 
 def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
@@ -413,7 +422,7 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
         text, re.I,
     )
     ratio_m = re.search(
-        r"(?:(?<!required\s)ratio|рейтинг)\s*[:：]?\s*(\d[\d\s.,]*\d|\d|∞|inf)",
+        r"(?:(?<!required\s)ratio|рейтинг)\s*[:：]?\s*(\d{1,3}(?:[\s.,]\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d+)?|∞|inf)",
         text, re.I,
     )
     bonus_m = re.search(

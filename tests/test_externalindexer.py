@@ -626,9 +626,16 @@ def test_userdata_official_api_and_html_parsers():
     hds_nested_data = parse_userdata_response(SITE_MAP["hdspace"], hds_nested)
     assert hds_nested_data.user_level == "Members" and hds_nested_data.upload > 30 * 1024**3 and hds_nested_data.bonus == 18021.10
 
-    # HD-F 走 index.php HTML（避免 hdf.world ajax.php?action=index 404）
+    # HD-F 走 index.php HTML，且当 <head> 超过 35KB 时仍能穿透到 <body> 的 id="userinfo" 顶栏
     hdf_req = build_userdata_request(SITE_MAP["hdf"], SiteCredential(cookie="session=ok"), SITE_MAP["hdf"].domain)
     assert hdf_req.url.endswith("/index.php")
+    hdf_big_head = (
+        "<html><head><title>Accueil :: HD-F</title><style>" + ("a{color:#fff}" * 3000) + "</style></head>"
+        '<body><div id="userinfo"><a href="user.php?id=5">chdshitou</a> '
+        'Uploaded: 151.37 TB Ratio: 8.470,03 <a href="bonus.php">12,345</a></div></body></html>'
+    )
+    hdf_big_data = parse_userdata_response(SITE_MAP["hdf"], hdf_big_head)
+    assert hdf_big_data.username == "chdshitou" and abs(hdf_big_data.ratio - 8470.03) < 0.01 and hdf_big_data.download > 17 * 1024**3
 
     # RED 自动剥离误贴的 Bearer/token 前缀
     red_req = build_userdata_request(SITE_MAP["red"], SiteCredential(api_key="Bearer abc.123"), SITE_MAP["red"].domain)
