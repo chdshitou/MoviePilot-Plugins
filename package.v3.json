@@ -19,12 +19,13 @@
   "ExternalIndexer": {
     "name": "外站索引扩展",
     "description": "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED/HD-F/HD-Space/HD-T/IPT/BlueBird 等 15 个外站，官方 API 优先、强制限频与异常熔断。",
-    "version": "0.2.10",
+    "version": "0.2.11",
     "icon": "spider.png",
     "author": "chdshitou",
     "level": 1,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v0.2.11": "补全 BHD 用户等级（badge-user / user-group 标签）与积分（/bonus 链接与 fa-coins/fa-star 图标）解析。",
       "v0.2.10": "参考 reelevo 真实站点模板专项重构：1）HD-F 改走 Gazelle ajax.php?action=index JSON 接口，直接获取精确上传/下载字节与分享率；2）HD-Space 新增专属解析器（精准提取 <table class='lista'> 内的 Rank/UP/DL/Ratio:---/Bonus/uid，彻底解决分享率误匹配 0.89）；3）HD-T 新增专属解析器（兼容 &#8593/&#8595 无分号实体与 Welcome back 文本）；4）RED 自动清理误贴的 Bearer/token 前缀，并在 401 报错日志直接打印站点返回的 error 明文。",
       "v0.2.9": "修复欧式/美式千分位分享率（如 HD-F 的 8.470,03 / 8,470.03 不再被截断成 8.47）并在缺少下载标签时由上传/分享率自动反推下载量；修复 HD-Space 与 PTP 用户等级粘连后续标签（Logout/Site/Paranoia Level）；当同时拿到上传与下载字节数时以精确比值为准，消除网页其他数字对分享率的干扰。",
       "v0.2.8": "专项修复用户统计解析：1）BlueBird 改从 id='pr-me' 个人面板精准提取俄文统计（修复误取在线用户列表及 0 数据）；2）AR/Gazelle 无限分享率 -1 归一化为 0；3）支持法语 To/Go/Reçu 与俄语 ТБ/ГБ 及千分位逗号修复 HD-F/HD-Space 分享率与下载量；4）支持 ↑/↓、图标 class、usercp.php 修复 HD-T/BHD 状态栏识别，且已登录页未匹配时不再误触发 30 分钟熔断；5）PTP 补充解析 bonus.php 与个人页积分/做种数/做种体积。",

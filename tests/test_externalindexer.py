@@ -629,10 +629,14 @@ def test_userdata_official_api_and_html_parsers():
     red_req = build_userdata_request(SITE_MAP["red"], SiteCredential(api_key="Bearer abc.123"), SITE_MAP["red"].domain)
     assert red_req.headers["Authorization"] == "abc.123"
 
-    # BHD 图标 class 状态栏
-    bhd_html = '<div><a href="/users/bhduser">bhduser</a> <i class="fa fa-arrow-up"></i> 4.0 TiB <i class="fa fa-arrow-down"></i> 0.5 TiB</div>'
+    # BHD 图标 class 状态栏（含 badge-user 等级与 /bonus 积分）
+    bhd_html = (
+        '<div><a href="/users/bhduser">bhduser</a> <span class="badge-user">Pro</span> '
+        '<i class="fa fa-arrow-up"></i> 4.0 TiB <i class="fa fa-arrow-down"></i> 0.5 TiB '
+        '<a href="/bonus"><i class="fa fa-coins"></i> 98,765</a></div>'
+    )
     bhd_data = parse_userdata_response(SITE_MAP["bhd"], bhd_html)
-    assert bhd_data.username == "bhduser" and bhd_data.ratio == 8.0
+    assert bhd_data.username == "bhduser" and bhd_data.ratio == 8.0 and bhd_data.user_level == "Pro" and bhd_data.bonus == 98765.0
 
     # HD-F 欧式千分位分享率 8.470,03（及由上传/分享率反推下载量）
     hdf_eu = '<a href="user.php?id=5">chdshitou</a> Uploaded: 151.37 TB Ratio: 8.470,03'

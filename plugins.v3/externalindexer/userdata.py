@@ -391,9 +391,10 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
 
     # 2. 清理脚本与样式，保留图标的语义提示（箭头与 title），便于 BHD / HD-T / PTP 匹配
     cleaned = re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", " ", scope, flags=re.S | re.I)
-    # 将常见上传/下载图标 class（fa-arrow-up / fa-upload / arrowup）转成显式语义标签
+    # 将常见上传/下载/积分图标 class（fa-arrow-up / fa-upload / fa-coins）转成显式语义标签
     enriched = re.sub(r'<i\b[^>]*class="[^"]*(?:arrow-up|fa-upload|upload)[^"]*"[^>]*>\s*</i>', " Uploaded: ", cleaned, flags=re.I)
     enriched = re.sub(r'<i\b[^>]*class="[^"]*(?:arrow-down|fa-download|download)[^"]*"[^>]*>\s*</i>', " Downloaded: ", enriched, flags=re.I)
+    enriched = re.sub(r'<i\b[^>]*class="[^"]*(?:fa-coins|fa-star|fa-gem)[^"]*"[^>]*>\s*</i>', " Bonus: ", enriched, flags=re.I)
     enriched = re.sub(r'<img\b[^>]*(?:title|alt)="([^"]*)"[^>]*>', r' \1: ', enriched, flags=re.I)
     text = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", enriched)).split())
 
@@ -414,8 +415,11 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
         r"(?:bonus(?:\s*points?)?|points|flcoins|\bbp\b|бонус(?:ы|ов)?)\s*[:：]?\s*([\d,]+(?:\.\d+)?)",
         text, re.I,
     )
-    # 专门提取 bonus.php / mybonus.php 链接内的积分数字（兼容 PTP / HD-F / HD-T）
-    bonus_link_m = re.search(r'<a\b[^>]*href="[^"]*(?:bonus|mybonus)\.php[^"]*"[^>]*>(.*?)</a>', cleaned, re.S | re.I)
+    # 专门提取 bonus.php / mybonus.php / /bonus / /bon 链接内的积分数字（兼容 PTP / HD-F / HD-T / BHD）
+    bonus_link_m = re.search(
+        r'<a\b[^>]*href="[^"]*(?:(?:my)?bonus\.php|/bonus\b|/bon\b)[^"]*"[^>]*>(.*?)</a>',
+        cleaned, re.S | re.I,
+    )
     bonus_link_val = _to_float(html_lib.unescape(re.sub(r"<[^>]+>", " ", bonus_link_m.group(1)))) if bonus_link_m else 0.0
 
     # 只匹配明确的用户做种标签，避免误撞列表表头的 "Seeds"
@@ -442,6 +446,11 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
     seeding = _to_int(seed_m.group(1)) if seed_m else 0
     leeching = _to_int(leech_m.group(1)) if leech_m else 0
     user_level = _clean_user_level(level_m.group(1)) if level_m else ""
+    if not user_level:
+        # 兼容 BHD / UNIT3D 等站点的 badge-user / user-group 标签
+        badge_m = re.search(r'<span\b[^>]*class="[^"]*(?:badge-user|user-group|user-class|rank-badge)[^"]*"[^>]*>(.*?)</span>', cleaned, re.S | re.I)
+        if badge_m:
+            user_level = _clean_user_level(html_lib.unescape(re.sub(r"<[^>]+>", " ", badge_m.group(1))))
 
     if not username and upload == 0 and download == 0:
         title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.S | re.I)
