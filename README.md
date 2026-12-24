@@ -17,7 +17,7 @@ https://github.com/chdshitou/MoviePilot-Plugins
 | 插件 | ID | 版本 | 功能 | 使用说明 |
 | --- | --- | --- | --- | --- |
 | 资源榜单 | `HotResourceDigest` | 0.2.1 | 从系统缓存汇总电影、电视剧作品榜，支持多维权重策略预设、2.35:1 暗黑海报横幅、极简图文推送与订阅 | [说明](plugins.v3/hotresourcedigest/README.md) |
-| 外站索引扩展 | `ExternalIndexer` | 0.2.6 | 以站号安全第一为原则原生适配 15 个外站，官方 API 优先、串行限频与异常熔断，支持按需手动用户统计与原生浏览中文补全 | [说明](plugins.v3/externalindexer/README.md) |
+| 外站索引扩展 | `ExternalIndexer` | 0.2.7 | 以站号安全第一为原则原生适配 15 个外站，官方 API 优先、串行限频与异常熔断，支持按需手动用户统计与原生浏览中文补全 | [说明](plugins.v3/externalindexer/README.md) |
 
 以上插件处于持续迭代阶段。建议先完成基础配置与按需搜索/预览验证，再开启自动化。兼容性源码检查不能替代真实宿主和各通知渠道的联调，详见 [验证记录](docs/verification.md)。
 

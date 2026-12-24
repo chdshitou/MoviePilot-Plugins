@@ -138,7 +138,8 @@ def _parse_btn_userdata(body: str) -> ParsedUserData:
 def _parse_unit3d_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
     data = json.loads(body)
     if not isinstance(data, dict) or not data.get("username"):
-        raise AdapterError("UNIT3D /api/user 返回结构异常", should_cooldown=False)
+        keys = ", ".join(list(data.keys())[:8]) if isinstance(data, dict) else type(data).__name__
+        raise AdapterError(f"UNIT3D /api/user 返回结构异常（顶层键：{keys}）", should_cooldown=False)
     return _stamp_now(ParsedUserData(
         username=str(data.get("username") or ""),
         userid=str(data.get("id") or ""),
@@ -240,7 +241,12 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
     user_level = level_m.group(1).strip() if level_m else ""
 
     if not username and upload == 0 and download == 0:
-        raise AdapterError(f"{spec.short} 未能从页面解析出用户统计（请检查统计 Cookie 是否有效）", should_cooldown=True)
+        title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.S | re.I)
+        page_title = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", title_m.group(1))).split())[:60] if title_m else "无标题"
+        raise AdapterError(
+            f"{spec.short} 未能从页面解析出用户统计（页面标题：{page_title}，请检查 Cookie 是否有效或页面结构）",
+            should_cooldown=True,
+        )
 
     return _stamp_now(ParsedUserData(
         username=username,

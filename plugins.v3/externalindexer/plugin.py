@@ -58,7 +58,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.2.6"
+    plugin_version = "0.2.7"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -221,7 +221,7 @@ class ExternalIndexer(PluginBase):
         return form(enabled_sites=self.cfg.enabled_sites)
 
     def get_module(self) -> Dict[str, Any]:
-        """接管宿主检索、官方 API 连通性测试与按需用户统计；仅处理本插件托管站点，其他站点原样放行。"""
+        """接管宿主检索与按需用户统计；仅处理本插件托管站点，其他站点原样放行。"""
         return {
             "search_torrents": self.search_torrents,
             "async_search_torrents": self.async_search_torrents,
@@ -229,7 +229,6 @@ class ExternalIndexer(PluginBase):
             "async_refresh_torrents": self.async_refresh_torrents,
             "refresh_userdata": self.refresh_userdata,
             "async_refresh_userdata": self.async_refresh_userdata,
-            "test_site": self.test_site,
         }
 
     def get_page(self) -> list[dict]:
@@ -836,37 +835,47 @@ class ExternalIndexer(PluginBase):
 
         cred = self._effective_cred(site_key, site, domain)
         secrets = cred.secret_values()
+        mode_label = "官方 API" if spec.protocol in ("btn_rpc", "unit3d_api", "gazelle_json") else "统计 Cookie"
         try:
             req = build_userdata_request(spec, cred, domain)
         except AdapterError as err:
-            self._log("info", redact(str(err), secrets))
+            self._log("warning", f"{spec.short} 用户统计跳过（{mode_label}）：{redact(str(err), secrets)}")
             return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
 
+        status = 0
+        body_len = 0
         try:
             with self.guard.acquire(site_key):
                 status, body = self.host.execute_request(req, timeout=self.cfg.timeout, proxy_url=self.cfg.proxy_url)
+                body_len = len(body or "")
                 if status == 0 or is_cloudflare_or_block_html(body, status):
-                    reason = f"HTTP {status or '网络异常'}（疑似限流或风控拦截）"
+                    reason = f"HTTP {status or '网络异常'}（{body_len} 字节，疑似限流、代理不通或被风控拦截）"
                     self.guard.trip_cooldown(site_key, reason, secrets)
-                    self._log("warning", f"{spec.short} 用户统计触发熔断冷却：{reason}")
+                    self._log("warning", f"{spec.short} 用户统计失败并触发熔断（{mode_label}）：{reason}")
                     return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
                 parsed = parse_userdata_response(spec, body)
                 self._save_userdata_cache(site_key, parsed)
-                self._log("info", f"{spec.short} 手动刷新用户统计成功：用户 {parsed.username or '-'}，分享率 {parsed.ratio}")
+                up_gb = round(parsed.upload / (1024 ** 3), 2)
+                dl_gb = round(parsed.download / (1024 ** 3), 2)
+                self._log(
+                    "info",
+                    f"{spec.short} 用户统计成功（{mode_label}，HTTP {status}）：用户={parsed.username or '-'}，等级={parsed.user_level or '-'}，"
+                    f"上传={up_gb}GB，下载={dl_gb}GB，分享率={parsed.ratio}，魔力={parsed.bonus}，做种={parsed.seeding}",
+                )
                 return self._to_site_userdata(parsed, site, spec.short, domain)
         except SafetyBlockedError as err:
-            self._log("warning", redact(str(err), secrets))
+            self._log("warning", f"{spec.short} 用户统计被安全护栏拦截：{redact(str(err), secrets)}")
             return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
         except AdapterError as err:
             safe_msg = redact(str(err), secrets)
             if err.should_cooldown:
                 self.guard.trip_cooldown(site_key, safe_msg, secrets)
-            self._log("warning", f"{spec.short} 用户统计解析失败：{safe_msg}")
+            self._log("warning", f"{spec.short} 用户统计解析失败（{mode_label}，HTTP {status}，{body_len} 字节）：{safe_msg}")
             return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
         except Exception as err:
             safe_msg = redact(f"{type(err).__name__}: {err}", secrets)
             self.guard.trip_cooldown(site_key, safe_msg, secrets)
-            self._log("warning", f"{spec.short} 用户统计异常并触发冷却：{safe_msg}")
+            self._log("warning", f"{spec.short} 用户统计异常并触发冷却（{mode_label}，HTTP {status}）：{safe_msg}")
             return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
 
     async def async_refresh_userdata(self, site: Optional[dict] = None, **kwargs) -> Optional[Any]:
