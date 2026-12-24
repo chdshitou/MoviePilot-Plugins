@@ -58,7 +58,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.2.8"
+    plugin_version = "0.2.9"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"

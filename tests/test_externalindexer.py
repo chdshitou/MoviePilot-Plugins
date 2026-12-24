@@ -601,6 +601,23 @@ def test_userdata_official_api_and_html_parsers():
     bhd_data = parse_userdata_response(SITE_MAP["bhd"], bhd_html)
     assert bhd_data.username == "bhduser" and bhd_data.ratio == 8.0
 
+    # HD-F 欧式千分位分享率 8.470,03（及由上传/分享率反推下载量）
+    hdf_eu = '<a href="user.php?id=5">chdshitou</a> Uploaded: 151.37 TB Ratio: 8.470,03'
+    hdf_eu_data = parse_userdata_response(SITE_MAP["hdf"], hdf_eu)
+    assert abs(hdf_eu_data.ratio - 8470.03) < 0.01 and hdf_eu_data.download > 17 * 1024**3
+
+    # HD-Space 与 PTP 用户等级不粘连 Logout / Site / Paranoia Level
+    hds_html = '<div><a href="usercp.php">hds</a> Rank: <span>Members</span> <a href="logout.php">Logout</a> Site Freeleech Uploaded: 500 GB Downloaded: 100 GB Ratio: 0.89</div>'
+    hds_data = parse_userdata_response(SITE_MAP["hdspace"], hds_html)
+    assert hds_data.user_level == "Members" and hds_data.ratio == 5.0
+
+    from externalindexer.userdata import ParsedUserData, parse_ptp_profile_supplement
+    ptp_prof = parse_ptp_profile_supplement(
+        ParsedUserData(username="alice", userid="777"),
+        '<li>Class: Power User</li><li>Paranoia Level: Very Low</li><li>Seeding: 88</li><li>Seeding Size: 2.5 TiB</li>',
+    )
+    assert ptp_prof.user_level == "Power User" and ptp_prof.seeding == 88 and ptp_prof.seeding_size > 2 * 1024**4
+
 
 def test_refresh_userdata_blocks_polling_and_keeps_permanent_cache(ext_plugin):
     ext_plugin.init_plugin({

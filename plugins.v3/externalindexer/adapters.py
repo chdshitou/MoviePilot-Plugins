@@ -83,18 +83,26 @@ def _to_int(val: Any, default: int = 0) -> int:
 
 
 def _parse_number_str(raw: str) -> float:
-    """智能解析千分位逗号/空格与法俄小数逗号（如 1,234.56 -> 1234.56；17,87 -> 17.87；127 680 -> 127680）。"""
+    """智能解析美式/欧式/法俄千分位与小数格式（如 8,470.03 / 8.470,03 / 8 470,03 -> 8470.03；127 680 -> 127680）。"""
     s = re.sub(r"[\s\u00a0]+", "", str(raw or "").strip())
     if not s:
         return 0.0
     if "," in s and "." in s:
-        s = s.replace(",", "")
+        # 哪一个分隔符出现在后面，哪一个就是小数点，前面的全部作为千分位移除
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
     elif "," in s:
         parts = s.split(",")
         if len(parts) == 2 and len(parts[1]) in (1, 2):
             s = parts[0] + "." + parts[1]
         else:
             s = s.replace(",", "")
+    elif "." in s:
+        parts = s.split(".")
+        if len(parts) > 2 and all(len(p) == 3 for p in parts[1:]):
+            s = "".join(parts)
     try:
         return float(s)
     except ValueError:

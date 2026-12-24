@@ -19,12 +19,13 @@
   "ExternalIndexer": {
     "name": "外站索引扩展",
     "description": "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED/HD-F/HD-Space/HD-T/IPT/BlueBird 等 15 个外站，官方 API 优先、强制限频与异常熔断。",
-    "version": "0.2.8",
+    "version": "0.2.9",
     "icon": "spider.png",
     "author": "chdshitou",
     "level": 1,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v0.2.9": "修复欧式/美式千分位分享率（如 HD-F 的 8.470,03 / 8,470.03 不再被截断成 8.47）并在缺少下载标签时由上传/分享率自动反推下载量；修复 HD-Space 与 PTP 用户等级粘连后续标签（Logout/Site/Paranoia Level）；当同时拿到上传与下载字节数时以精确比值为准，消除网页其他数字对分享率的干扰。",
       "v0.2.8": "专项修复用户统计解析：1）BlueBird 改从 id='pr-me' 个人面板精准提取俄文统计（修复误取在线用户列表及 0 数据）；2）AR/Gazelle 无限分享率 -1 归一化为 0；3）支持法语 To/Go/Reçu 与俄语 ТБ/ГБ 及千分位逗号修复 HD-F/HD-Space 分享率与下载量；4）支持 ↑/↓、图标 class、usercp.php 修复 HD-T/BHD 状态栏识别，且已登录页未匹配时不再误触发 30 分钟熔断；5）PTP 补充解析 bonus.php 与个人页积分/做种数/做种体积。",
       "v0.2.7": "为用户统计刷新补充详细的脱敏诊断日志（记录采集模式、HTTP 状态码、响应字节数、HTML 页面标题或 JSON 顶层键及完整解析字段），便于逐站排查读取失败原因；移除 MP V3 契约不支持插件接管的 test_site 声明。",
       "v0.2.6": "新增接管 MP V3 test_site 连通性测试（BTN/PTP/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 直接走官方 API 检测，彻底解决 BTN 无 Cookie 误报失效）；修复部分站点解析后 userid 为空导致 MP V3 拒绝写入站点用户数据表的问题，并兼容回退读取 SiteOper 中的 Cookie；删除设置页中“TL 与朱雀请直接使用 MoviePilot 原生适配”提示。",

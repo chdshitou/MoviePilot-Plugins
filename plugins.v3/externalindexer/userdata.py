@@ -57,10 +57,11 @@ def _stamp_now(data: ParsedUserData, fallback_uid: str = "") -> ParsedUserData:
     if data.ratio < 0:
         data.ratio = 0.0
     if data.upload > 0 and data.download > 0:
-        computed = round(data.upload / data.download, 2)
-        # 若未提取到分享率，或 HTML 误匹配导致偏差超过 5 倍，以真实上传/下载计算值为准
-        if data.ratio == 0.0 or (computed > 0 and (data.ratio / computed > 5 or computed / data.ratio > 5)):
-            data.ratio = computed
+        # 当同时存在真实上传与下载字节数时，以 upload/download 计算值为准，避免被网页其他数字误导
+        data.ratio = round(data.upload / data.download, 2)
+    elif data.upload > 0 and data.ratio > 0 and data.download == 0:
+        # 如 HD-F 等法语站若未匹配到下载标签但已拿到准确上传与分享率，反推真实下载量
+        data.download = int(data.upload / data.ratio)
     # MoviePilot V3 强依赖 userid 非空才会落库展示（if userdata and userdata.userid）
     if not data.userid:
         data.userid = data.username or fallback_uid
@@ -229,16 +230,33 @@ def _parse_bluebird_userdata(body: str) -> ParsedUserData:
     ), fallback_uid="bluebird")
 
 
+def _clean_user_level(raw: str) -> str:
+    """截断用户等级后可能粘连的导航词或下一字段标签（如 Paranoia Level / Logout / Site）。"""
+    text = " ".join(str(raw or "").split()).strip(" :：|-")
+    if not text:
+        return ""
+    stop_re = re.compile(
+        r"\b(?:paranoia(?:\s+level)?|logout|log\s*out|site\b|freeleech|ratio|bonus|uploaded|downloaded|joined|seeding|leeching|invit\w*|messages?)\b",
+        re.I,
+    )
+    m = stop_re.search(text)
+    if m:
+        text = text[:m.start()].strip(" :：|-")
+    return text[:28].strip()
+
+
 def parse_ptp_profile_supplement(data: ParsedUserData, body: str) -> ParsedUserData:
     """补充解析 PTP user.php?id=... 页面中的等级、积分、做种数与做种体积。"""
     raw = body or ""
     cleaned = re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", " ", raw, flags=re.S | re.I)
+    # 保留标签边界作为分隔符，避免 <li>Class: Power User</li><li>Paranoia Level: ...</li> 粘连
+    delimited = " ".join(html_lib.unescape(re.sub(r"</?(?:li|tr|td|div|p|br|span|a)\b[^>]*>", " | ", cleaned, flags=re.I)).split())
     text = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", cleaned)).split())
     size_pat = r"(\d[\d\s,.]*\s*(?:[KMGTPE]?i?B))"
     if not data.user_level:
-        m = re.search(r"Class\s*:\s*([A-Za-z0-9_+ -]{2,28})", text, re.I)
+        m = re.search(r"Class\s*:\s*(?:\|\s*)*([^|]{2,40})", delimited, re.I)
         if m:
-            data.user_level = m.group(1).strip()
+            data.user_level = _clean_user_level(m.group(1))
     if data.bonus == 0.0:
         m = re.search(r"(?:Bonus\s*Points|Points)\s*:\s*([\d,.\s]+)", text, re.I)
         if m:
@@ -312,11 +330,11 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
         text, re.I,
     )
     down_m = re.search(
-        r"(?:downloaded|download|\bdown\b|\bdl\b|↓|t[eé]l[eé]charg[eé]|re[cç]u|скачал|скачано)\s*[:：]?\s*" + size_pat,
+        r"(?:downloaded|download|\bdown\b|\bdl\b|↓|t[eé]l[eé]charg[eé]|t[eé]l[eé]chargement|re[cç]us?|pris|скачал|скачано)\s*[:：]?\s*" + size_pat,
         text, re.I,
     )
     ratio_m = re.search(
-        r"(?:(?<!required\s)ratio|рейтинг)\s*[:：]?\s*(\d[\d,]*\.\d+|\d+(?:,\d{1,2})?|∞|inf)",
+        r"(?:(?<!required\s)ratio|рейтинг)\s*[:：]?\s*(\d[\d\s.,]*\d|\d|∞|inf)",
         text, re.I,
     )
     bonus_m = re.search(
@@ -336,9 +354,10 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
         r"(?:active\s*leeching|leeching\s*torrents|leeching|качает)\s*[:：]?\s*(\d+)",
         text, re.I,
     )
+    delimited = " ".join(html_lib.unescape(re.sub(r"</?(?:li|tr|td|div|p|br|span|a)\b[^>]*>", " | ", cleaned, flags=re.I)).split())
     level_m = re.search(
-        r"(?:class|rank|group|класс)\s*[:：]\s*([A-Za-z0-9_+ -]{2,28})",
-        text, re.I,
+        r"(?:class|rank|group|класс)\s*[:：]\s*(?:\|\s*)*([^|]{2,40})",
+        delimited, re.I,
     )
 
     upload = _parse_size_bytes(up_m.group(1)) if up_m else 0
@@ -349,7 +368,7 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
         bonus = bonus_link_val
     seeding = _to_int(seed_m.group(1)) if seed_m else 0
     leeching = _to_int(leech_m.group(1)) if leech_m else 0
-    user_level = level_m.group(1).strip() if level_m else ""
+    user_level = _clean_user_level(level_m.group(1)) if level_m else ""
 
     if not username and upload == 0 and download == 0:
         title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.S | re.I)
