@@ -82,19 +82,48 @@ def _to_int(val: Any, default: int = 0) -> int:
         return default
 
 
+def _parse_number_str(raw: str) -> float:
+    """智能解析千分位逗号/空格与法俄小数逗号（如 1,234.56 -> 1234.56；17,87 -> 17.87；127 680 -> 127680）。"""
+    s = re.sub(r"[\s\u00a0]+", "", str(raw or "").strip())
+    if not s:
+        return 0.0
+    if "," in s and "." in s:
+        s = s.replace(",", "")
+    elif "," in s:
+        parts = s.split(",")
+        if len(parts) == 2 and len(parts[1]) in (1, 2):
+            s = parts[0] + "." + parts[1]
+        else:
+            s = s.replace(",", "")
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
 def _parse_size_bytes(raw: Any) -> int:
     if isinstance(raw, (int, float)) and raw >= 0:
         return int(raw)
-    text = str(raw or "").replace(",", "").strip()
-    if text.isdigit():
-        return int(text)
-    m = re.search(r"([\d.]+)\s*([KMGTPE]?i?B)", text, re.I)
+    text = str(raw or "").replace("\u00a0", " ").strip()
+    if re.fullmatch(r"[\d,]+", text):
+        return int(text.replace(",", ""))
+    m = re.search(
+        r"([\d][\d\s,.]*?)\s*(Pi?B|Ti?B|Gi?B|Mi?B|Ki?B|B|Pio|Tio|Gio|Mio|Kio|Po|To|Go|Mo|Ko|o|ПиБ|ТиБ|ГиБ|МиБ|КиБ|ПБ|ТБ|ГБ|МБ|КБ|Б)\b",
+        text, re.I,
+    )
     if not m:
         return 0
-    num = float(m.group(1))
-    unit = m.group(2).upper().replace("IB", "B")
-    scale = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4, "PB": 1024**5}.get(unit, 1)
-    return int(num * scale)
+    num = _parse_number_str(m.group(1))
+    unit = m.group(2).upper().replace("IB", "B").replace("IO", "O").replace("ИБ", "Б")
+    unit_map = {
+        "B": 1, "O": 1, "Б": 1,
+        "KB": 1024, "KO": 1024, "КБ": 1024,
+        "MB": 1024**2, "MO": 1024**2, "МБ": 1024**2,
+        "GB": 1024**3, "GO": 1024**3, "ГБ": 1024**3,
+        "TB": 1024**4, "TO": 1024**4, "ТБ": 1024**4,
+        "PB": 1024**5, "PO": 1024**5, "ПБ": 1024**5,
+    }
+    return int(num * unit_map.get(unit, 1))
 
 
 def _format_pubdate(raw: Any) -> str:

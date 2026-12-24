@@ -8,7 +8,7 @@ import json
 import re
 from typing import Any
 
-from .adapters import AdapterError, RequestSpec, _parse_size_bytes, _to_int
+from .adapters import AdapterError, RequestSpec, _parse_number_str, _parse_size_bytes, _to_int
 from .config import SiteCredential, SiteSpec
 
 
@@ -35,14 +35,16 @@ class ParsedUserData:
 def _to_float(val: Any, default: float = 0.0) -> float:
     if isinstance(val, (int, float)):
         return float(val)
-    text = str(val or "").replace(",", "").strip()
-    if not text or text.lower() in ("inf", "∞", "n/a", "---", "-"):
+    text = str(val or "").replace("\u00a0", " ").strip()
+    if not text or text.lower() in ("inf", "∞", "n/a", "---", "-", "null"):
         return default
-    m = re.search(r"-?\d+(?:\.\d+)?", text)
-    try:
-        return float(m.group(0)) if m else default
-    except ValueError:
+    m = re.search(r"-?\d[\d\s,.]*", text)
+    if not m:
         return default
+    raw = m.group(0).strip()
+    if raw.startswith("-"):
+        return -_parse_number_str(raw[1:])
+    return _parse_number_str(raw)
 
 
 def _stamp_now(data: ParsedUserData, fallback_uid: str = "") -> ParsedUserData:
@@ -51,8 +53,14 @@ def _stamp_now(data: ParsedUserData, fallback_uid: str = "") -> ParsedUserData:
         data.updated_day = now.strftime("%Y-%m-%d")
     if not data.updated_time:
         data.updated_time = now.strftime("%H:%M:%S")
-    if data.ratio == 0.0 and data.upload > 0 and data.download > 0:
-        data.ratio = round(data.upload / data.download, 2)
+    # Gazelle 等站在 download=0 时会返回 ratio=-1（代表无限分享率），归一化为 0.0 避免显示 -1 或误报低分享率预警
+    if data.ratio < 0:
+        data.ratio = 0.0
+    if data.upload > 0 and data.download > 0:
+        computed = round(data.upload / data.download, 2)
+        # 若未提取到分享率，或 HTML 误匹配导致偏差超过 5 倍，以真实上传/下载计算值为准
+        if data.ratio == 0.0 or (computed > 0 and (data.ratio / computed > 5 or computed / data.ratio > 5)):
+            data.ratio = computed
     # MoviePilot V3 强依赖 userid 非空才会落库展示（if userdata and userdata.userid）
     if not data.userid:
         data.userid = data.username or fallback_uid
@@ -176,55 +184,156 @@ def _parse_gazelle_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
     ), fallback_uid=spec.key)
 
 
-def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
-    """从首页顶部状态栏 HTML 提取用户名、上传/下载、分享率、魔力与做种数（支持英/法/俄三语）。"""
+def _parse_bluebird_userdata(body: str) -> ParsedUserData:
+    """专解析 BlueBird 新版 <div id='pr-me'> 个人面板（避免误取在线用户列表里的其他用户名）。"""
     raw = body or ""
-    # 先提取用户链接中的 username 与 userid（支持 user.php / userdetails.php / users/<name> / u/<id>）
+    idx = raw.find('id="pr-me"')
+    panel = raw[idx:idx + 5000] if idx != -1 else raw
+    user_m = re.search(r'userdetails\.php\?id=(\d+)[^>]*>(.*?)</a>', panel, re.S | re.I)
+    username = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", user_m.group(2))).split()) if user_m else ""
+    userid = user_m.group(1) if user_m else ""
+    cls_m = re.search(r'class="me-pill"[^>]*>.*?<span>([^<]+)</span>', panel, re.S | re.I)
+    user_level = html_lib.unescape(cls_m.group(1)).strip() if cls_m else ""
+    up_m = re.search(r'<span>\s*Отдано\s*</span>\s*<b>(.*?)</b>', panel, re.S | re.I)
+    dn_m = re.search(r'<span>\s*Скачано\s*</span>\s*<b>(.*?)</b>', panel, re.S | re.I)
+    bonus_m = re.search(r'mybonus\.php[^>]*>\s*<b[^>]*>(.*?)</b>', panel, re.S | re.I)
+    seed_m = re.search(r'#seeding[^>]*>\s*<b[^>]*>(.*?)</b>', panel, re.S | re.I)
+    leech_m = re.search(r'#leeching[^>]*>\s*<b[^>]*>(.*?)</b>', panel, re.S | re.I)
+    rt_m = re.search(r'class="hd-rt[^"]*"[^>]*>.*?<b>(.*?)</b>', raw, re.S | re.I)
+
+    def _strip(m):
+        return " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(1))).split()) if m else ""
+
+    upload = _parse_size_bytes(_strip(up_m))
+    download = _parse_size_bytes(_strip(dn_m))
+    bonus = _to_float(_strip(bonus_m))
+    seeding = _to_int(_strip(seed_m))
+    leeching = _to_int(_strip(leech_m))
+    ratio = _to_float(_strip(rt_m))
+
+    if not username and upload == 0 and download == 0:
+        title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.S | re.I)
+        page_title = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", title_m.group(1))).split())[:60] if title_m else "无标题"
+        raise AdapterError(f"BlueBird 未能解析个人面板（页面标题：{page_title}）", should_cooldown=False)
+
+    return _stamp_now(ParsedUserData(
+        username=username,
+        userid=userid,
+        user_level=user_level,
+        upload=upload,
+        download=download,
+        ratio=ratio,
+        bonus=bonus,
+        seeding=seeding,
+        leeching=leeching,
+    ), fallback_uid="bluebird")
+
+
+def parse_ptp_profile_supplement(data: ParsedUserData, body: str) -> ParsedUserData:
+    """补充解析 PTP user.php?id=... 页面中的等级、积分、做种数与做种体积。"""
+    raw = body or ""
+    cleaned = re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", " ", raw, flags=re.S | re.I)
+    text = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", cleaned)).split())
+    size_pat = r"(\d[\d\s,.]*\s*(?:[KMGTPE]?i?B))"
+    if not data.user_level:
+        m = re.search(r"Class\s*:\s*([A-Za-z0-9_+ -]{2,28})", text, re.I)
+        if m:
+            data.user_level = m.group(1).strip()
+    if data.bonus == 0.0:
+        m = re.search(r"(?:Bonus\s*Points|Points)\s*:\s*([\d,.\s]+)", text, re.I)
+        if m:
+            data.bonus = _to_float(m.group(1))
+    if data.seeding == 0:
+        m = re.search(r"Seeding\s*:\s*([\d,]+)", text, re.I)
+        if m:
+            data.seeding = _to_int(m.group(1))
+    if data.seeding_size == 0:
+        m = re.search(r"Seeding\s*Size\s*:\s*" + size_pat, text, re.I)
+        if m:
+            data.seeding_size = _parse_size_bytes(m.group(1))
+    return data
+
+
+def _extract_header_scope(raw: str) -> str:
+    """尽量截取顶部状态栏区域，避免正文/种子列表里的 Seeds/Ratio 干扰用户统计。"""
+    for marker in ('id="torrent_table"', 'class="torrent_table', 'id="torrents"', 'class="lista"', 'class="mainblock"'):
+        idx = raw.lower().find(marker)
+        if 300 < idx < 60000:
+            return raw[:idx]
+    return raw[:25000]
+
+
+def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
+    """从首页顶部状态栏 HTML 提取用户名、上传/下载、分享率、魔力与做种数（支持英/法/俄三语及图标状态栏）。"""
+    raw = body or ""
+    scope = _extract_header_scope(raw)
+
+    # 1. 提取用户名与 userid
     username = ""
     userid = ""
     profile_patterns = (
         r'<a\b[^>]*href="[^"]*(?:user|userdetails)\.php\?[^"]*id=(\d+)[^"]*"[^>]*>(.*?)</a>',
+        r'<a\b[^>]*href="[^"]*usercp\.php[^"]*"[^>]*>(.*?)</a>',
         r'<a\b[^>]*href="[^"]*/users/([^/"?#]+)[^"]*"[^>]*>(.*?)</a>',
         r'<a\b[^>]*href="[^"]*/u/(\d+)[^"]*"[^>]*>(.*?)</a>',
     )
     for pat in profile_patterns:
-        for m in re.finditer(pat, raw, re.S | re.I):
-            cand_id = html_lib.unescape(m.group(1)).strip()
-            cand_name = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(2))).split())
-            if cand_name and len(cand_name) <= 40 and cand_name.lower() not in ("profile", "my profile", "account", "logout"):
+        for m in re.finditer(pat, scope, re.S | re.I):
+            if m.lastindex == 1:
+                cand_id = ""
+                cand_name = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(1))).split())
+            else:
+                cand_id = html_lib.unescape(m.group(1)).strip()
+                cand_name = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(2))).split())
+            if cand_name and len(cand_name) <= 40 and cand_name.lower() not in (
+                "profile", "my profile", "account", "logout", "user cp", "usercp", "settings", "edit"
+            ):
                 username = cand_name
                 userid = cand_id if cand_id.isdigit() else ""
                 break
         if username:
             break
+    if not username:
+        wm = re.search(r"Welcome(?:\s+back)?,?\s*<[^>]+>([^<]{2,32})<", scope, re.I)
+        if wm:
+            username = html_lib.unescape(wm.group(1)).strip()
 
-    # 清理脚本与标签得到纯文本用于指标匹配
-    cleaned = re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", " ", raw, flags=re.S | re.I)
-    text = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", cleaned)).split())
+    # 2. 清理脚本与样式，保留图标的语义提示（箭头与 title），便于 BHD / HD-T / PTP 匹配
+    cleaned = re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", " ", scope, flags=re.S | re.I)
+    # 将常见上传/下载图标 class（fa-arrow-up / fa-upload / arrowup）转成显式语义标签
+    enriched = re.sub(r'<i\b[^>]*class="[^"]*(?:arrow-up|fa-upload|upload)[^"]*"[^>]*>\s*</i>', " Uploaded: ", cleaned, flags=re.I)
+    enriched = re.sub(r'<i\b[^>]*class="[^"]*(?:arrow-down|fa-download|download)[^"]*"[^>]*>\s*</i>', " Downloaded: ", enriched, flags=re.I)
+    enriched = re.sub(r'<img\b[^>]*(?:title|alt)="([^"]*)"[^>]*>', r' \1: ', enriched, flags=re.I)
+    text = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", enriched)).split())
 
-    size_pat = r"(\d+(?:[.,]\d+)?\s*(?:[KMGTPE]?i?B))"
+    size_pat = r"(\d[\d\s,.]*\s*(?:Pi?B|Ti?B|Gi?B|Mi?B|Ki?B|B|Pio|Tio|Gio|Mio|Kio|Po|To|Go|Mo|Ko|o|ПиБ|ТиБ|ГиБ|МиБ|КиБ|ПБ|ТБ|ГБ|МБ|КБ|Б)\b)"
     up_m = re.search(
-        r"(?:uploaded|upload|up|ul|envoy[eé]|раздал|отдано)\s*[:：]?\s*" + size_pat,
+        r"(?:uploaded|upload|\bup\b|\bul\b|↑|envoy[eé]|раздал|отдано)\s*[:：]?\s*" + size_pat,
         text, re.I,
     )
     down_m = re.search(
-        r"(?:downloaded|download|down|dl|t[eé]l[eé]charg[eé]|скачал)\s*[:：]?\s*" + size_pat,
+        r"(?:downloaded|download|\bdown\b|\bdl\b|↓|t[eé]l[eé]charg[eé]|re[cç]u|скачал|скачано)\s*[:：]?\s*" + size_pat,
         text, re.I,
     )
     ratio_m = re.search(
-        r"(?:ratio|рейтинг)\s*[:：]?\s*(\d+(?:[.,]\d+)?|∞|inf)",
+        r"(?:(?<!required\s)ratio|рейтинг)\s*[:：]?\s*(\d[\d,]*\.\d+|\d+(?:,\d{1,2})?|∞|inf)",
         text, re.I,
     )
     bonus_m = re.search(
-        r"(?:bonus(?:\s*points?)?|points|flcoins|bp|бонус(?:ы|ов)?)\s*[:：]?\s*([\d,]+(?:\.\d+)?)",
+        r"(?:bonus(?:\s*points?)?|points|flcoins|\bbp\b|бонус(?:ы|ов)?)\s*[:：]?\s*([\d,]+(?:\.\d+)?)",
         text, re.I,
     )
+    # 专门提取 bonus.php / mybonus.php 链接内的积分数字（兼容 PTP / HD-F / HD-T）
+    bonus_link_m = re.search(r'<a\b[^>]*href="[^"]*(?:bonus|mybonus)\.php[^"]*"[^>]*>(.*?)</a>', cleaned, re.S | re.I)
+    bonus_link_val = _to_float(html_lib.unescape(re.sub(r"<[^>]+>", " ", bonus_link_m.group(1)))) if bonus_link_m else 0.0
+
+    # 只匹配明确的用户做种标签，避免误撞列表表头的 "Seeds"
     seed_m = re.search(
-        r"(?:seeding|seeds|active\s*seeding|разда[её]т|сид(?:ирует|ы)?)\s*[:：]?\s*(\d+)",
+        r"(?:active\s*seeding|seeding\s*torrents|seeding|разда[её]т)\s*[:：]?\s*(\d+)",
         text, re.I,
     )
     leech_m = re.search(
-        r"(?:leeching|leeches|active\s*leeching|качает)\s*[:：]?\s*(\d+)",
+        r"(?:active\s*leeching|leeching\s*torrents|leeching|качает)\s*[:：]?\s*(\d+)",
         text, re.I,
     )
     level_m = re.search(
@@ -232,10 +341,12 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
         text, re.I,
     )
 
-    upload = _parse_size_bytes(up_m.group(1).replace(",", ".")) if up_m else 0
-    download = _parse_size_bytes(down_m.group(1).replace(",", ".")) if down_m else 0
-    ratio = _to_float(ratio_m.group(1).replace(",", ".")) if ratio_m else 0.0
-    bonus = _to_float(bonus_m.group(1)) if bonus_m else 0.0
+    upload = _parse_size_bytes(up_m.group(1)) if up_m else 0
+    download = _parse_size_bytes(down_m.group(1)) if down_m else 0
+    ratio = _to_float(ratio_m.group(1)) if ratio_m else 0.0
+    bonus = _to_float(bonus_m.group(1)) if bonus_m else bonus_link_val
+    if bonus == 0.0 and bonus_link_val > 0.0:
+        bonus = bonus_link_val
     seeding = _to_int(seed_m.group(1)) if seed_m else 0
     leeching = _to_int(leech_m.group(1)) if leech_m else 0
     user_level = level_m.group(1).strip() if level_m else ""
@@ -243,9 +354,10 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
     if not username and upload == 0 and download == 0:
         title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.S | re.I)
         page_title = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", title_m.group(1))).split())[:60] if title_m else "无标题"
+        is_login = any(k in page_title.lower() for k in ("login", "sign in", "log in", "connexion"))
         raise AdapterError(
             f"{spec.short} 未能从页面解析出用户统计（页面标题：{page_title}，请检查 Cookie 是否有效或页面结构）",
-            should_cooldown=True,
+            should_cooldown=is_login,
         )
 
     return _stamp_now(ParsedUserData(
@@ -270,8 +382,10 @@ def parse_userdata_response(spec: SiteSpec, body: str) -> ParsedUserData:
             return _parse_unit3d_userdata(body, spec)
         if spec.protocol == "gazelle_json":
             return _parse_gazelle_userdata(body, spec)
+        if spec.key == "bluebird":
+            return _parse_bluebird_userdata(body)
         return _parse_html_userdata(body, spec)
     except AdapterError:
         raise
     except json.JSONDecodeError as err:
-        raise AdapterError(f"{spec.short} 用户统计返回非合法 JSON：{err}", should_cooldown=True) from err
+        raise AdapterError(f"{spec.short} 用户统计返回非合法 JSON：{err}", should_cooldown=False) from err

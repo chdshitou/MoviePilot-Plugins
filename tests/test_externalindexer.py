@@ -565,10 +565,41 @@ def test_userdata_official_api_and_html_parsers():
     ptp_data = parse_userdata_response(SITE_MAP["ptp"], ptp_html)
     assert ptp_data.username == "alice" and ptp_data.userid == "777" and ptp_data.ratio == 5.0 and ptp_data.seeding == 42
 
-    # BlueBird 俄语 HTML 状态栏解析
-    bb_html = '<div><a href="userdetails.php?id=88">ivan</a> Раздал: 500 GB Скачал: 100 GB Рейтинг: 5.00 Бонусы: 320</div>'
+    # BlueBird 新版 id="pr-me" 个人面板解析（避免误取在线用户列表）
+    bb_html = (
+        '<div id="pr-onl"><a href="userdetails.php?id=99">lonew</a></div>'
+        '<div id="pr-me"><a href="userdetails.php?id=75978">chdshitou</a>'
+        '<span class="me-pill"><span>Новичок</span></span>'
+        '<div class="bl"><span>Отдано</span><b>1,1&nbsp;ТБ</b></div>'
+        '<div class="bl"><span>Скачано</span><b>0&nbsp;Б</b></div>'
+        '<a href="mybonus.php"><b>127&nbsp;680</b><span>монет</span></a>'
+        '<a href="userdetails.php?id=75978#seeding"><b>5</b><span>раздаёт</span></a></div>'
+    )
     bb_data = parse_userdata_response(SITE_MAP["bluebird"], bb_html)
-    assert bb_data.username == "ivan" and bb_data.ratio == 5.0 and bb_data.bonus == 320.0
+    assert bb_data.username == "chdshitou" and bb_data.userid == "75978"
+    assert bb_data.user_level == "Новичок" and bb_data.upload > 10**12 and bb_data.bonus == 127680.0 and bb_data.seeding == 5
+
+    # AR / Gazelle 无限分享率 ratio=-1 归一化为 0.0
+    ar_data = parse_userdata_response(SITE_MAP["ar"], json.dumps({
+        "status": "success",
+        "response": {"username": "chdshitou", "id": 10, "userstats": {"uploaded": 12884901888, "downloaded": 0, "ratio": -1, "class": "Mortal"}}
+    }))
+    assert ar_data.ratio == 0.0 and ar_data.user_level == "Mortal"
+
+    # HD-F 法语单位 To / Reçu 与千分位分享率
+    hdf_html = '<a href="user.php?id=5">chdshitou</a> Envoyé: 151,37 To Reçu: 17,87 To Ratio: 8,47 <a href="bonus.php">50,000</a>'
+    hdf_data = parse_userdata_response(SITE_MAP["hdf"], hdf_html)
+    assert hdf_data.upload > 150 * 1024**4 and hdf_data.download > 17 * 1024**4 and abs(hdf_data.ratio - 8.47) < 0.05 and hdf_data.bonus == 50000.0
+
+    # HD-T 箭头与 usercp.php 状态栏
+    hdt_html = '<div>Welcome back, <a href="usercp.php">hdtuser</a> ↑ 10.5 TB ↓ 1.5 TB Ratio: 7.00 Bonus: 8,200</div>'
+    hdt_data = parse_userdata_response(SITE_MAP["hdt"], hdt_html)
+    assert hdt_data.username == "hdtuser" and hdt_data.ratio == 7.0 and hdt_data.bonus == 8200.0
+
+    # BHD 图标 class 状态栏
+    bhd_html = '<div><a href="/users/bhduser">bhduser</a> <i class="fa fa-arrow-up"></i> 4.0 TiB <i class="fa fa-arrow-down"></i> 0.5 TiB</div>'
+    bhd_data = parse_userdata_response(SITE_MAP["bhd"], bhd_html)
+    assert bhd_data.username == "bhduser" and bhd_data.ratio == 8.0
 
 
 def test_refresh_userdata_blocks_polling_and_keeps_permanent_cache(ext_plugin):
