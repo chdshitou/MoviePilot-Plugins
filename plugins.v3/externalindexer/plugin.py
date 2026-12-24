@@ -26,7 +26,10 @@ from .config import Config, SITE_MAP, SITE_SPECS, SiteCredential, site_key_from_
 from .enrich import NativeSubtitleEnricher
 from .forms import form
 from .safety import SafetyBlockedError, SafetyGuard, is_cloudflare_or_block_html, redact
-from .userdata import ParsedUserData, build_userdata_request, parse_ptp_profile_supplement, parse_userdata_response
+from .userdata import (
+    ParsedUserData, build_userdata_request,
+    parse_hdb_profile_supplement, parse_ptp_profile_supplement, parse_userdata_response,
+)
 
 
 class CooldownResetRequest(BaseModel):
@@ -58,7 +61,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.2.13"
+    plugin_version = "0.2.14"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -864,13 +867,21 @@ class ExternalIndexer(PluginBase):
                     self._log("warning", f"{spec.short} 用户统计失败并触发熔断（{mode_label}）：{reason}")
                     return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
                 parsed = parse_userdata_response(spec, body)
-                # PTP 首页顶栏不含做种数/做种体积，手动刷新时按需补查一次 user.php?id=<uid>
-                if spec.key == "ptp" and parsed.userid.isdigit() and cred.cookie and (parsed.seeding == 0 or parsed.seeding_size == 0 or parsed.bonus == 0):
+                # PTP / HDB 首页顶栏不含做种体积/等级/加入时间，手动刷新时按需补查一次个人页
+                if spec.key == "ptp" and parsed.userid.isdigit() and cred.cookie and (parsed.seeding == 0 or parsed.seeding_size == 0 or parsed.bonus == 0 or not parsed.join_at):
                     try:
                         prof_req = RequestSpec(method="GET", url=f"{domain}/user.php?id={parsed.userid}", cookies=cred.cookie)
                         p_status, p_body = self.host.execute_request(prof_req, timeout=self.cfg.timeout, proxy_url=self.cfg.proxy_url)
                         if p_status == 200 and p_body:
                             parse_ptp_profile_supplement(parsed, p_body)
+                    except Exception:
+                        pass
+                elif spec.key == "hdb" and parsed.userid.isdigit() and cred.cookie and (not parsed.user_level or not parsed.join_at):
+                    try:
+                        prof_req = RequestSpec(method="GET", url=f"{domain}/userdetails.php?id={parsed.userid}", cookies=cred.cookie)
+                        p_status, p_body = self.host.execute_request(prof_req, timeout=self.cfg.timeout, proxy_url=self.cfg.proxy_url)
+                        if p_status == 200 and p_body:
+                            parse_hdb_profile_supplement(parsed, p_body)
                     except Exception:
                         pass
                 self._save_userdata_cache(site_key, parsed)

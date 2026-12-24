@@ -542,13 +542,28 @@ def test_search_priority_avoids_imdb_for_title_only_sites_and_isolates_stats_coo
 def test_userdata_official_api_and_html_parsers():
     from externalindexer.userdata import build_userdata_request, parse_userdata_response
 
-    # BTN 官方 RPC userInfo
+    # BTN 官方 RPC userInfo（JoinDate 为 Unix 时间戳自动转为标准日期）
     btn_req = build_userdata_request(SITE_MAP["btn"], SiteCredential(api_key="bk"), SITE_MAP["btn"].domain)
     assert btn_req.json_body["method"] == "userInfo" and btn_req.cookies == ""
     btn_data = parse_userdata_response(SITE_MAP["btn"], json.dumps({
-        "result": {"Username": "demo", "UserID": "99", "Class": "Master", "Upload": "2147483648", "Download": "1073741824", "Bonus": "50000"}
+        "result": {"Username": "demo", "UserID": "99", "Class": "Master", "JoinDate": "1609459200", "Upload": "2147483648", "Download": "1073741824", "Bonus": "50000"}
     }))
-    assert btn_data.username == "demo" and btn_data.ratio == 2.0 and btn_data.bonus == 50000.0
+    assert btn_data.username == "demo" and btn_data.ratio == 2.0 and btn_data.bonus == 50000.0 and btn_data.join_at.startswith("2021-01-01")
+
+    # IPT 剥离 tTip Profile 标签，用户名不含 Profile 前缀
+    ipt_real = '<a href="/u/1980835" class="tTipWrap uname"><div class="tTip ttop">Profile</div>chdshitou</a> Uploaded: 323 GB Downloaded: 38.4 MB <a href="/mybonus.php">46572.8</a>'
+    ipt_data = parse_userdata_response(SITE_MAP["ipt"], ipt_real)
+    assert ipt_data.username == "chdshitou" and ipt_data.userid == "1980835" and ipt_data.bonus == 46572.8
+
+    # HDB userdetails 补充解析等级、加入时间与做种体积
+    from externalindexer.userdata import ParsedUserData as _PUD, parse_hdb_profile_supplement
+    hdb_prof = parse_hdb_profile_supplement(
+        _PUD(username="chdshitou", userid="1"),
+        '<tr><td class=rowhead>JOIN&nbsp;date</td><td>2021-01-10 18:13:06 (303 weeks ago)</td></tr>'
+        '<tr><td class=rowhead>Class</td><td>1080i</td></tr>'
+        '<tr><td class=rowhead>Seeding size (total)</td><td>1.5 TiB</td></tr>',
+    )
+    assert hdb_prof.user_level == "1080i" and hdb_prof.join_at == "2021-01-10 18:13:06" and hdb_prof.seeding_size > 10**12
 
     # BLU 官方 UNIT3D /api/user
     blu_req = build_userdata_request(SITE_MAP["blu"], SiteCredential(api_key="tok"), SITE_MAP["blu"].domain)

@@ -8,7 +8,7 @@ import json
 import re
 from typing import Any
 
-from .adapters import AdapterError, RequestSpec, _parse_number_str, _parse_size_bytes, _to_int
+from .adapters import AdapterError, RequestSpec, _format_pubdate, _parse_number_str, _parse_size_bytes, _to_int
 from .config import SiteCredential, SiteSpec
 
 
@@ -141,7 +141,7 @@ def _parse_btn_userdata(body: str) -> ParsedUserData:
         username=str(res.get("Username") or ""),
         userid=str(res.get("UserID") or ""),
         user_level=str(res.get("Class") or ""),
-        join_at=str(res.get("JoinDate") or ""),
+        join_at=_format_pubdate(res.get("JoinDate")),
         upload=upload,
         download=download,
         bonus=_to_float(res.get("Bonus")),
@@ -180,7 +180,8 @@ def _parse_gazelle_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
     return _stamp_now(ParsedUserData(
         username=str(resp.get("username") or ""),
         userid=str(resp.get("id") or ""),
-        user_level=str(stats.get("class") or ""),
+        user_level=str(stats.get("class") or stats.get("userclass") or resp.get("class") or resp.get("userclass") or ""),
+        join_at=_format_pubdate(stats.get("joinedDate") or resp.get("joinedDate") or ""),
         upload=_parse_size_bytes(stats.get("uploaded")),
         download=_parse_size_bytes(stats.get("downloaded")),
         ratio=_to_float(stats.get("ratio")),
@@ -263,6 +264,10 @@ def parse_ptp_profile_supplement(data: ParsedUserData, body: str) -> ParsedUserD
         m = re.search(r"Class\s*:\s*(?:\|\s*)*([^|]{2,40})", delimited, re.I)
         if m:
             data.user_level = _clean_user_level(m.group(1))
+    if not data.join_at:
+        jm = re.search(r"Joined\s*:\s*([0-9]{4}-[0-9]{2}-[0-9]{2}(?:\s+[0-9]{2}:[0-9]{2}:[0-9]{2})?)", text, re.I)
+        if jm:
+            data.join_at = jm.group(1).strip()
     if data.bonus == 0.0:
         m = re.search(r"(?:Bonus\s*Points|Points)\s*:\s*([\d,.\s]+)", text, re.I)
         if m:
@@ -275,6 +280,27 @@ def parse_ptp_profile_supplement(data: ParsedUserData, body: str) -> ParsedUserD
         m = re.search(r"Seeding\s*Size\s*:\s*" + size_pat, text, re.I)
         if m:
             data.seeding_size = _parse_size_bytes(m.group(1))
+    return data
+
+
+def parse_hdb_profile_supplement(data: ParsedUserData, body: str) -> ParsedUserData:
+    """补充解析 HDBits userdetails.php?id=... 页面中的等级（Class）、加入时间（JOIN date）与做种体积。"""
+    raw = body or ""
+    for m in re.finditer(r"rowhead[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>", raw, re.S | re.I):
+        key = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(1))).split()).lower()
+        val = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(2))).split()).strip()
+        if not val:
+            continue
+        if key == "class" and not data.user_level:
+            data.user_level = _clean_user_level(val)
+        elif "join" in key and "date" in key and not data.join_at:
+            dm = re.search(r"\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?", val)
+            if dm:
+                data.join_at = dm.group(0)
+        elif "seeding size" in key and data.seeding_size == 0:
+            sz = _parse_size_bytes(val)
+            if sz > 0:
+                data.seeding_size = sz
     return data
 
 
@@ -386,10 +412,14 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
         for m in re.finditer(pat, scope, re.S | re.I):
             if m.lastindex == 1:
                 cand_id = ""
-                cand_name = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(1))).split())
+                raw_inner = m.group(1)
             else:
                 cand_id = html_lib.unescape(m.group(1)).strip()
-                cand_name = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(2))).split())
+                raw_inner = m.group(2)
+            # 先剥离 IPT 等站点的 <div class="tTip ...">Profile</div> 提示元素
+            raw_inner = re.sub(r'<div\b[^>]*class="[^"]*\btTip\b[^"]*"[^>]*>.*?</div>', " ", raw_inner, flags=re.S | re.I)
+            cand_name = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", raw_inner)).split())
+            cand_name = re.sub(r"^(?:profile|my\s+profile)\s*[:：-]?\s*", "", cand_name, flags=re.I).strip()
             if cand_name and len(cand_name) <= 40 and cand_name.lower() not in (
                 "profile", "my profile", "account", "logout", "user cp", "usercp", "settings", "edit"
             ):
@@ -405,10 +435,10 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
 
     # 2. 清理脚本与样式，保留图标的语义提示（箭头与 title），便于 BHD / HD-T / PTP 匹配
     cleaned = re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", " ", scope, flags=re.S | re.I)
-    # 将常见上传/下载/积分图标 class（fa-arrow-up / fa-upload / fa-coins）转成显式语义标签
+    # 将常见上传/下载/积分图标 class 转成显式语义标签（不使用 fa-star 避免误撞评分/收藏星标）
     enriched = re.sub(r'<i\b[^>]*class="[^"]*(?:arrow-up|fa-upload|upload)[^"]*"[^>]*>\s*</i>', " Uploaded: ", cleaned, flags=re.I)
     enriched = re.sub(r'<i\b[^>]*class="[^"]*(?:arrow-down|fa-download|download)[^"]*"[^>]*>\s*</i>', " Downloaded: ", enriched, flags=re.I)
-    enriched = re.sub(r'<i\b[^>]*class="[^"]*(?:fa-coins|fa-star|fa-gem)[^"]*"[^>]*>\s*</i>', " Bonus: ", enriched, flags=re.I)
+    enriched = re.sub(r'<i\b[^>]*class="[^"]*(?:fa-coins|fa-gem)[^"]*"[^>]*>\s*</i>', " Bonus: ", enriched, flags=re.I)
     enriched = re.sub(r'<img\b[^>]*(?:title|alt)="([^"]*)"[^>]*>', r' \1: ', enriched, flags=re.I)
     text = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", enriched)).split())
 
@@ -454,17 +484,24 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
     upload = _parse_size_bytes(up_m.group(1)) if up_m else 0
     download = _parse_size_bytes(down_m.group(1)) if down_m else 0
     ratio = _to_float(ratio_m.group(1)) if ratio_m else 0.0
-    bonus = _to_float(bonus_m.group(1)) if bonus_m else bonus_link_val
-    if bonus == 0.0 and bonus_link_val > 0.0:
-        bonus = bonus_link_val
+    # 优先使用指向 bonus/mybonus/bon 页面的精确积分链接，避免正文中其他 Points/Bonus 干扰 BHD
+    bonus = bonus_link_val if bonus_link_val > 0.0 else (_to_float(bonus_m.group(1)) if bonus_m else 0.0)
     seeding = _to_int(seed_m.group(1)) if seed_m else 0
     leeching = _to_int(leech_m.group(1)) if leech_m else 0
     user_level = _clean_user_level(level_m.group(1)) if level_m else ""
     if not user_level:
-        # 兼容 BHD / UNIT3D 等站点的 badge-user / user-group 标签
-        badge_m = re.search(r'<span\b[^>]*class="[^"]*(?:badge-user|user-group|user-class|rank-badge)[^"]*"[^>]*>(.*?)</span>', cleaned, re.S | re.I)
+        # 兼容 BHD / UNIT3D 等站点的 badge-user / user-group / title="User Class" 标签
+        badge_m = re.search(
+            r'<(?:span|a|div)\b[^>]*(?:class="[^"]*(?:badge-user|user-group|user-class|rank-badge)[^"]*"|title="(?:User\s*Class|User\s*Group|Rank)")[^>]*>(.*?)</(?:span|a|div)>',
+            cleaned, re.S | re.I,
+        )
         if badge_m:
             user_level = _clean_user_level(html_lib.unescape(re.sub(r"<[^>]+>", " ", badge_m.group(1))))
+    join_m = re.search(
+        r"(?:join(?:ed)?\s*date|joined|member\s+since|inscrit|регистрация)\s*[:：]?\s*(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?)",
+        text, re.I,
+    )
+    join_at = join_m.group(1).strip() if join_m else ""
 
     if not username and upload == 0 and download == 0:
         title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.S | re.I)
@@ -479,6 +516,7 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
         username=username,
         userid=userid,
         user_level=user_level,
+        join_at=join_at,
         upload=upload,
         download=download,
         ratio=ratio,
