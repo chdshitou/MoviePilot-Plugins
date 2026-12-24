@@ -58,7 +58,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.2.9"
+    plugin_version = "0.2.10"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -849,7 +849,15 @@ class ExternalIndexer(PluginBase):
                 status, body = self.host.execute_request(req, timeout=self.cfg.timeout, proxy_url=self.cfg.proxy_url)
                 body_len = len(body or "")
                 if status == 0 or is_cloudflare_or_block_html(body, status):
-                    reason = f"HTTP {status or '网络异常'}（{body_len} 字节，疑似限流、代理不通或被风控拦截）"
+                    extra_err = ""
+                    if body and body.lstrip().startswith("{"):
+                        try:
+                            err_val = json.loads(body).get("error")
+                            if err_val:
+                                extra_err = f"，返回：{err_val}"
+                        except Exception:
+                            pass
+                    reason = f"HTTP {status or '网络异常'}（{body_len} 字节{extra_err}，疑似限流、代理不通或凭据无效）"
                     self.guard.trip_cooldown(site_key, reason, secrets)
                     self._log("warning", f"{spec.short} 用户统计失败并触发熔断（{mode_label}）：{reason}")
                     return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None

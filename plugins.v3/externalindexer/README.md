@@ -2,7 +2,7 @@
 
 以**「站号安全第一」**为原则设计的 MoviePilot V3 外站索引器扩展插件，原生接管 15 个外站（官方 API 优先，无需依赖 Jackett / Prowlarr，字段完整映射到 MP V3 `TorrentInfo`）。
 
-当前版本：`0.2.9`。发布仓库：https://github.com/chdshitou/MoviePilot-Plugins 。
+当前版本：`0.2.10`。发布仓库：https://github.com/chdshitou/MoviePilot-Plugins 。
 
 ## 支持站点（15 站）
 

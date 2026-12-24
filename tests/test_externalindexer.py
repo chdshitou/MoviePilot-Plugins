@@ -591,10 +591,43 @@ def test_userdata_official_api_and_html_parsers():
     hdf_data = parse_userdata_response(SITE_MAP["hdf"], hdf_html)
     assert hdf_data.upload > 150 * 1024**4 and hdf_data.download > 17 * 1024**4 and abs(hdf_data.ratio - 8.47) < 0.05 and hdf_data.bonus == 50000.0
 
-    # HD-T 箭头与 usercp.php 状态栏
-    hdt_html = '<div>Welcome back, <a href="usercp.php">hdtuser</a> ↑ 10.5 TB ↓ 1.5 TB Ratio: 7.00 Bonus: 8,200</div>'
-    hdt_data = parse_userdata_response(SITE_MAP["hdt"], hdt_html)
-    assert hdt_data.username == "hdtuser" and hdt_data.ratio == 7.0 and hdt_data.bonus == 8200.0
+    # HD-T 真实 reelevo navus 模板（含无分号 &#8593/&#8595 实体与 Welcome back 文本）
+    hdt_real = (
+        '<td class=nav>Welcome back, chdshitou! (<a href=logout.php>Logout</a>)</td>'
+        '<td class=nav>Rank: HD Daemon</td><td class=nav>Ratio: 133.97</td>'
+        '<td class=hdgreen>&#8593&nbsp;21.831 TiB</td><td class=hdred>&#8595&nbsp;166.87 GiB</td>'
+        '<td class=nav>Seeding <a href=usercp.php?uid=210448#actives><span>4</a></span> / Leeching <a href=usercp.php?uid=210448#activel><span>0</a></span></td>'
+        '<td class="nav">Bonus Points: <a class="nav" href="seedbonus.php">394182</a></td>'
+    )
+    hdt_data = parse_userdata_response(SITE_MAP["hdt"], hdt_real)
+    assert hdt_data.username == "chdshitou" and hdt_data.userid == "210448" and hdt_data.user_level == "HD Daemon"
+    assert hdt_data.seeding == 4 and hdt_data.bonus == 394182.0 and hdt_data.upload > 21 * 1024**4
+
+    # HD-Space 真实 reelevo lista 模板（含 Ratio: --- 与下方干扰数字）
+    hds_real = (
+        '<table class="lista"><tr><td>Welcome back <span>chdshitou</span> <a href="logout.php">(Logout)</a></td>'
+        '<td>Site Free Leech: Not Active</td></tr></table>'
+        '<table class="lista"><tr><td>Rank: Members</td><td> UP: 30.09 GB</td><td> DL: 0.00 KB</td>'
+        '<td> Ratio: ---</td><td><a href=seedbonus>Bonus: 18,021.10</a></td>'
+        '<td><a href="index.php?page=usercp&amp;uid=215264">My Panel</a></td></tr></table>'
+        '<div>Required Ratio: 0.89</div>'
+    )
+    hds_real_data = parse_userdata_response(SITE_MAP["hdspace"], hds_real)
+    assert hds_real_data.username == "chdshitou" and hds_real_data.userid == "215264"
+    assert hds_real_data.user_level == "Members" and hds_real_data.ratio == 0.0 and hds_real_data.bonus == 18021.10
+
+    # HD-F 走 ajax.php?action=index JSON 获取精确字节数与分享率
+    hdf_req = build_userdata_request(SITE_MAP["hdf"], SiteCredential(cookie="session=ok"), SITE_MAP["hdf"].domain)
+    assert "ajax.php?action=index" in hdf_req.url
+    hdf_json_data = parse_userdata_response(SITE_MAP["hdf"], json.dumps({
+        "status": "success",
+        "response": {"username": "chdshitou", "id": 55, "userstats": {"uploaded": 166433080000000, "downloaded": 19649640000, "ratio": 8470.03, "class": "HD-Addict"}}
+    }))
+    assert hdf_json_data.username == "chdshitou" and hdf_json_data.download == 19649640000 and abs(hdf_json_data.ratio - 8470.03) < 0.05
+
+    # RED 自动剥离误贴的 Bearer/token 前缀
+    red_req = build_userdata_request(SITE_MAP["red"], SiteCredential(api_key="Bearer abc.123"), SITE_MAP["red"].domain)
+    assert red_req.headers["Authorization"] == "abc.123"
 
     # BHD 图标 class 状态栏
     bhd_html = '<div><a href="/users/bhduser">bhduser</a> <i class="fa fa-arrow-up"></i> 4.0 TiB <i class="fa fa-arrow-down"></i> 0.5 TiB</div>'
