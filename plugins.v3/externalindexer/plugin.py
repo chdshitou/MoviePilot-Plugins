@@ -8,6 +8,8 @@ from datetime import datetime
 import inspect
 import json
 from pathlib import Path
+import re
+import sys
 import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
@@ -28,12 +30,31 @@ class CooldownResetRequest(BaseModel):
     site_key: str = Field(min_length=1, max_length=32)
 
 
+# MoviePilot V3 调用插件资源源（site={}）时不透传 sites 与 mediainfo，
+# 通过回溯同线程权威调用帧精准还原用户本次勾选的站点 ID 与识别出的媒体信息。
+_SITES_FRAME_NAMES = frozenset({
+    "_search_all_sites",
+    "_iter_torrent_events",
+    "_async_search_all_sites",
+    "_async_search_all_sites_stream",
+    "_iter_subtitle_events",
+    "_async_search_subtitles_all_sites",
+    "_async_search_subtitles_all_sites_stream",
+    "search_by_id",
+    "search_by_title",
+    "async_search_by_id",
+    "async_search_by_title",
+})
+_FRAME_WALK_LIMIT = 32
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
 class ExternalIndexer(PluginBase):
     """按站号安全第一原则原生接入 15 个外站（官方 API 优先 + 串行限频 + 异常熔断）。"""
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.2.3"
+    plugin_version = "0.2.4"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -352,9 +373,122 @@ class ExternalIndexer(PluginBase):
             self._log("warning", f"{spec.short} 请求异常并触发冷却：{safe_msg}")
             return []
 
+    @staticmethod
+    def _normalize_site_ids(raw: Any) -> list[int]:
+        if raw is None or isinstance(raw, (str, bytes)):
+            return []
+        if isinstance(raw, dict):
+            raw = list(raw.keys())
+        if not isinstance(raw, (list, tuple, set)):
+            return []
+        out: list[int] = []
+        seen: set[int] = set()
+        for item in raw:
+            try:
+                val = int(item)
+            except (TypeError, ValueError):
+                continue
+            if val not in seen:
+                seen.add(val)
+                out.append(val)
+        return out
+
+    @staticmethod
+    def _extract_media_context(mi: Any) -> dict[str, str]:
+        """从宿主 MediaInfo 对象或字典中提取 IMDb/TMDB/TVDB ID 及英文片名。"""
+        if mi is None:
+            return {}
+        get = mi.get if isinstance(mi, dict) else (lambda k: getattr(mi, k, None))
+        ctx: dict[str, str] = {}
+        for target, keys in (
+            ("imdb_id", ("imdb_id", "imdbid")),
+            ("tmdb_id", ("tmdb_id", "tmdbid")),
+            ("tvdb_id", ("tvdb_id", "tvdbid")),
+        ):
+            for k in keys:
+                val = str(get(k) or "").strip()
+                if val:
+                    ctx[target] = val
+                    break
+        for k in ("en_title", "original_title", "original_name", "title"):
+            val = str(get(k) or "").strip()
+            if val and not _CJK_RE.search(val):
+                ctx["en_title"] = val
+                break
+        return ctx
+
+    def _extract_search_context(self) -> tuple[Optional[list[int]], dict[str, str]]:
+        """回溯宿主 V3 权威搜索帧，取回本次勾选的站点 ID 列表与 mediainfo。"""
+        selected_sites: Optional[list[int]] = None
+        media_ctx: dict[str, str] = {}
+        frame = sys._getframe(1)
+        depth = 0
+        try:
+            while frame is not None and depth < _FRAME_WALK_LIMIT:
+                if selected_sites is None:
+                    scan = sys.modules.get("app.chain.search.scan")
+                    sources = getattr(scan, "SearchSources", None)
+                    fetch = getattr(sources, "fetch", None)
+                    if fetch is not None and frame.f_code is getattr(fetch, "__code__", None):
+                        owner = frame.f_locals.get("self")
+                        selected = getattr(owner, "sites", None)
+                        selected_sites = self._normalize_site_ids(list(selected)) if isinstance(selected, dict) else []
+                    elif frame.f_code.co_name in _SITES_FRAME_NAMES:
+                        raw_sites = frame.f_locals.get("sites")
+                        normalized = self._normalize_site_ids(raw_sites)
+                        if normalized:
+                            selected_sites = normalized
+                if not media_ctx:
+                    mi = frame.f_locals.get("mediainfo")
+                    if mi is not None:
+                        extracted = self._extract_media_context(mi)
+                        if extracted:
+                            media_ctx = extracted
+                if selected_sites is not None and media_ctx:
+                    break
+                frame = frame.f_back
+                depth += 1
+        except Exception as err:
+            self._log("warning", f"回溯宿主搜索上下文失败：{err}")
+        finally:
+            del frame
+        return selected_sites, media_ctx
+
+    def _resolve_query_for_external(self, keyword: Optional[str], mtype: Any,
+                                    media_ctx: Optional[dict[str, str]], kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """将中文关键词或宿主 mediainfo 解析为 IMDb/TMDB ID 与英文片名，避免外站搜中文返回 0 条。"""
+        merged_kwargs = dict(kwargs)
+        ctx = dict(media_ctx or {})
+        for target, keys in (
+            ("imdb_id", ("imdb_id", "imdbid")),
+            ("tmdb_id", ("tmdb_id", "tmdbid")),
+            ("tvdb_id", ("tvdb_id", "tvdbid")),
+        ):
+            existing = next((str(merged_kwargs.get(k) or "").strip() for k in keys if merged_kwargs.get(k)), "")
+            if not existing and ctx.get(target):
+                merged_kwargs[target] = ctx[target]
+        raw_kw = str(keyword or "").strip()
+        has_id = bool(merged_kwargs.get("imdb_id") or merged_kwargs.get("imdbid")
+                      or merged_kwargs.get("tmdb_id") or merged_kwargs.get("tmdbid"))
+        if raw_kw and _CJK_RE.search(raw_kw) and not (has_id and ctx.get("en_title")):
+            if hasattr(self.host, "lookup_media"):
+                kind = "电视剧" if str(getattr(mtype, "value", mtype) or "").lower() in ("tv", "电视剧") else (
+                    "电影" if str(getattr(mtype, "value", mtype) or "").lower() in ("movie", "电影") else ""
+                )
+                looked = self.host.lookup_media(title=raw_kw, kind=kind) or {}
+                for k in ("imdb_id", "tmdb_id", "tvdb_id"):
+                    if looked.get(k) and not merged_kwargs.get(k):
+                        merged_kwargs[k] = str(looked[k]).strip()
+                if looked.get("en_title") and not ctx.get("en_title"):
+                    ctx["en_title"] = str(looked["en_title"]).strip()
+        effective_kw = ctx["en_title"] if (raw_kw and _CJK_RE.search(raw_kw) and ctx.get("en_title")) else raw_kw
+        return effective_kw, merged_kwargs
+
     def search_torrents(self, site: Optional[dict] = None, keyword: str = None,
                         mtype: Any = None, page: Optional[int] = 0,
-                        sites: Optional[List[int]] = None, **kwargs) -> Optional[List[Any]]:
+                        sites: Optional[List[int]] = None,
+                        _extracted_sites: Optional[List[int]] = None,
+                        _media_ctx: Optional[dict[str, str]] = None, **kwargs) -> Optional[List[Any]]:
         """同步检索入口：非空 site 走单站检索；site 为 None 或空字典 {} 时走 V3 插件资源源聚合检索。"""
         if not self.get_state():
             return None if site else []
@@ -362,33 +496,68 @@ class ExternalIndexer(PluginBase):
             site_key = self._resolve_managed_key(site)
             if not site_key:
                 return None
-            return self._search_single_site(site_key, site, keyword=keyword, mtype=mtype, page=page, **kwargs)
+            eff_kw, eff_kwargs = self._resolve_query_for_external(keyword, mtype, _media_ctx, kwargs)
+            return self._search_single_site(site_key, site, keyword=eff_kw, mtype=mtype, page=page, **eff_kwargs)
 
-        # MoviePilot V3 插件资源源通道固定传入 site={}，按 sites（若指定）遍历全部已启用外站
-        selected_ids = {int(s) for s in sites} if sites is not None else None
+        # MoviePilot V3 插件资源源通道固定传入 site={} 且不传 sites；优先使用显式参数 → 权威帧 → 系统默认搜索站点
+        frame_sites = _extracted_sites
+        media_ctx = _media_ctx
+        if (sites is None and frame_sites is None) or media_ctx is None:
+            detected_sites, detected_media = self._extract_search_context()
+            if frame_sites is None:
+                frame_sites = detected_sites
+            if media_ctx is None:
+                media_ctx = detected_media
+
+        selected_ids: Optional[set[int]] = None
+        if sites is not None:
+            selected_ids = set(self._normalize_site_ids(sites))
+        elif frame_sites is not None:
+            selected_ids = set(self._normalize_site_ids(frame_sites))
+        elif hasattr(self.host, "system_indexer_sites"):
+            sys_sites = self._normalize_site_ids(self.host.system_indexer_sites())
+            if sys_sites:
+                selected_ids = set(sys_sites)
+
         if selected_ids is not None and not selected_ids:
             return []
-        self._log("info", f"收到 V3 搜索请求「{keyword or '*'}」，待检索 {len(self.cfg.enabled_sites)} 个已启用外站")
-        merged: List[Any] = []
+
+        target_entries: list[tuple[str, dict[str, Any]]] = []
         for site_key in self.cfg.enabled_sites:
             record = self._site_records.get(site_key) or {
-                "id": None, "name": SITE_MAP[site_key].name,
+                "id": None, "name": SITE_MAP[site_key].short,
                 "domain": (urlsplit(self.cfg.effective_domain(site_key)).hostname or "").lower(),
                 "site_key": site_key,
             }
             if selected_ids is not None and record.get("id") not in selected_ids:
                 continue
-            merged.extend(self._search_single_site(site_key, record, keyword=keyword, mtype=mtype, page=page, **kwargs))
+            target_entries.append((site_key, record))
+
+        if not target_entries:
+            self._log("info", f"收到 V3 搜索请求「{keyword or '*'}」，本次选中站点不含本插件外站，已跳过")
+            return []
+
+        eff_kw, eff_kwargs = self._resolve_query_for_external(keyword, mtype, media_ctx, kwargs)
+        names = ", ".join(SITE_MAP[k].short for k, _ in target_entries)
+        hint_parts = [p for p in (eff_kw if eff_kw != (keyword or "").strip() else "", eff_kwargs.get("imdb_id") or "") if p]
+        hint = f" → 识别为「{' / '.join(hint_parts)}」" if hint_parts else ""
+        self._log("info", f"收到 V3 搜索请求「{keyword or '*'}」{hint}，命中选中外站 {len(target_entries)} 个：{names}")
+
+        merged: List[Any] = []
+        for site_key, record in target_entries:
+            merged.extend(self._search_single_site(site_key, record, keyword=eff_kw, mtype=mtype, page=page, **eff_kwargs))
         return merged
 
     async def async_search_torrents(self, site: Optional[dict] = None, keyword: str = None,
                                     mtype: Any = None, page: Optional[int] = 0,
                                     sites: Optional[List[int]] = None, **kwargs) -> Optional[List[Any]]:
-        """异步检索入口：托管站点与 V3 插件资源源（site={}）在线程池中串行受保护执行。"""
+        """异步检索入口：先在事件循环线程提取宿主权威帧（选中站点与 mediainfo），再在线程池受保护执行。"""
         if site and not self._resolve_managed_key(site):
             return None
+        extracted_sites, media_ctx = self._extract_search_context()
         return await asyncio.to_thread(
-            self.search_torrents, site=site, keyword=keyword, mtype=mtype, page=page, sites=sites, **kwargs
+            self.search_torrents, site=site, keyword=keyword, mtype=mtype, page=page, sites=sites,
+            _extracted_sites=extracted_sites, _media_ctx=media_ctx, **kwargs
         )
 
     def _cache_file(self) -> Optional[Path]:

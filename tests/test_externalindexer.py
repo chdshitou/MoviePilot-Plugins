@@ -461,3 +461,48 @@ def test_plugin_hooks_only_managed_sites_and_blocks_refresh(ext_plugin):
     assert len(first) == 1 and len(ext_plugin.host.requests) == 1
     second = ext_plugin.refresh_torrents(site={"id": 101, "domain": "broadcasthe.net"}, _manual_browse=True)
     assert len(second) == 1 and len(ext_plugin.host.requests) == 1  # 命中缓存，未再次请求！
+
+
+def test_v3_search_respects_frame_selected_sites_and_translates_cn_keyword(ext_plugin):
+    import asyncio
+    from types import SimpleNamespace
+
+    ext_plugin.init_plugin({
+        "enabled": True,
+        "enabled_sites": ["ptp", "fl", "ipt"],
+        "ptp_api_user": "u1",
+        "ptp_api_key": "k1",
+        "fl_username": "fu1",
+        "fl_passkey": "fp1",
+        "ipt_cookie": "uid=1; pass=abc",
+    })
+    ptp_id = ext_plugin._site_records["ptp"]["id"]
+    fl_id = ext_plugin._site_records["fl"]["id"]
+    ext_plugin.host.requests.clear()
+    ext_plugin.host.next_response = (200, "{}")
+
+    # 模拟 MoviePilot V3 异步搜索权威帧 _iter_torrent_events：用户仅勾选 PTP 与 FL，未勾选 IPT
+    async def _iter_torrent_events(sites, mediainfo):
+        return await ext_plugin.async_search_torrents(site={}, keyword="我演洛奇")
+
+    mi = SimpleNamespace(imdb_id="tt32376165", tmdb_id="1287742", en_title="I Play Rocky")
+    asyncio.run(_iter_torrent_events(sites=[ptp_id, fl_id], mediainfo=mi))
+
+    requested_urls = [req.url for req, _, _ in ext_plugin.host.requests]
+    assert len(requested_urls) == 2
+    assert any("passthepopcorn.me" in u and "tt32376165" in u for u in requested_urls)
+    assert any("filelist.io" in u and "32376165" in u for u in requested_urls)
+    # 未选中的 IPT 绝不能被请求！
+    assert all("iptorrents.com" not in u for u in requested_urls)
+
+    # 当调用栈不含 mediainfo 时，中文关键词自动通过 host.lookup_media 转译为 IMDb ID / 英文片名
+    ext_plugin.host.requests.clear()
+    ext_plugin.host.lookup_media = lambda title="", kind="": {
+        "imdb_id": "tt32376165",
+        "tmdb_id": "1287742",
+        "en_title": "I Play Rocky",
+    }
+    ext_plugin.search_torrents(site={}, keyword="我演洛奇", sites=[ptp_id])
+    assert len(ext_plugin.host.requests) == 1
+    assert "tt32376165" in ext_plugin.host.requests[0][0].url
+    assert "%E6%88%91%E6%BC%94" not in ext_plugin.host.requests[0][0].url

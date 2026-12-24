@@ -105,8 +105,26 @@ class Host:
         """通知宿主刷新站点与搜索下拉列表。"""
         eventmanager.send_event(EventType.SiteUpdated, {"plugin_id": plugin_name})
 
+    def system_indexer_sites(self) -> list[int]:
+        """读取宿主系统「搜索站点」（IndexerSites）默认选中范围。"""
+        try:
+            get_cfg = symbol(("app.application.configuration",), "get_configured_system_config")
+            cfg_key = symbol(("app.schemas.types",), "SystemConfigKey")
+            configured = get_cfg().get(cfg_key.IndexerSites)
+            if not isinstance(configured, (list, tuple, set)):
+                return []
+            out: list[int] = []
+            for item in configured:
+                try:
+                    out.append(int(item))
+                except (TypeError, ValueError):
+                    continue
+            return out
+        except Exception:
+            return []
+
     def lookup_media(self, imdb_id: str = "", tmdb_id: str = "", title: str = "", kind: str = "") -> dict[str, Any]:
-        """复用宿主 MediaChain（数据源 A）识别中文片名、评分与简介，零额外配置且不触发豆瓣反爬。"""
+        """复用宿主 MediaChain（数据源 A）识别中英文片名、ID、评分与简介，零额外配置且不触发豆瓣反爬。"""
         try:
             chain_cls = symbol(("app.chain.media",), "MediaChain")
             media_type_cls = symbol(("app.schemas.types",), "MediaType")
@@ -127,11 +145,27 @@ class Host:
                 )
             if not media and title and hasattr(chain, "recognize_by_title"):
                 media = chain.recognize_by_title(title)
+            if not media and title:
+                try:
+                    meta_cls = symbol(("app.core.metainfo",), "MetaInfo")
+                    media = chain.recognize_media(meta=meta_cls(title), mtype=mtype)
+                except Exception:
+                    media = None
             if not media:
                 return {}
             src = str(getattr(getattr(media, "source", None), "value", getattr(media, "source", "")) or "").lower()
+            en_title = ""
+            for attr in ("en_title", "original_title", "original_name"):
+                val = str(getattr(media, attr, "") or "").strip()
+                if val and not any("\u4e00" <= ch <= "\u9fff" for ch in val):
+                    en_title = val
+                    break
             return dict(
                 cn_title=str(getattr(media, "title", "") or ""),
+                en_title=en_title,
+                imdb_id=str(getattr(media, "imdb_id", "") or ""),
+                tmdb_id=str(getattr(media, "tmdb_id", "") or ""),
+                tvdb_id=str(getattr(media, "tvdb_id", "") or ""),
                 year=str(getattr(media, "year", "") or ""),
                 rating=getattr(media, "vote_average", None),
                 rating_source="douban" if "douban" in src else "tmdb",
