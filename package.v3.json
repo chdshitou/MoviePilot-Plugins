@@ -19,12 +19,13 @@
   "ExternalIndexer": {
     "name": "外站索引扩展",
     "description": "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED/HD-F/HD-Space/HD-T/IPT/BlueBird 等 15 个外站，官方 API 优先、强制限频与异常熔断。",
-    "version": "0.2.14",
+    "version": "0.2.15",
     "icon": "spider.png",
     "author": "chdshitou",
     "level": 1,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v0.2.15": "优化多站点搜索速度：引入跨站受控并发（最多 4 并发 + 总时限防慢站拖死），单站内部仍严格受独立串行锁、最小间隔与每小时限频保护；同时为 IPT 手动刷新用户统计补查 /u/<uid> 个人页以提取用户等级与加入时间。",
       "v0.2.14": "修复 5 项用户统计细节：1）IPT 剥离 <div class='tTip'>Profile</div> 提示标签，用户名不再带 Profile 前缀；2）BTN 将 Unix 时间戳 JoinDate 转为标准日期时间，并为 PTP/HDB/HTML 站点补全加入时间提取；3）HDB 手动刷新时补查 userdetails.php 补全用户等级、加入时间与做种体积；4）BHD 移除误撞评分星标的 fa-star 匹配并优先读取 /bonus 链接积分，同时扩展等级标签识别；5）ANT/Gazelle 兼容 userclass 等多字段名读取用户等级。",
       "v0.2.13": "修复 HD-F 等站点因 <head> 内联 CSS/JS 超过 25KB 导致 _extract_header_scope 截断在 <body> 之前、完全解析不到用户统计的问题（改为先跳过 <head> 并剔除 <script>/<style>/<svg>，且优先命中 Gazelle 标准 id='userinfo' 顶栏）。",
       "v0.2.12": "修复 HD-F 因站点禁用 ajax.php?action=index 返回 404 的问题（切回 index.php HTML 解析并保留欧式分享率 8.470,03 与下载量反推）；修复 HD-Space 状态栏含嵌套标签导致上传/下载/等级为 0 的问题；为 HTML 统计请求补充标准浏览器 Accept 请求头（改善 BHD 连通性），并在 401 日志补充密钥长度诊断（脱敏）。",

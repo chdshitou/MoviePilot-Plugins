@@ -550,10 +550,13 @@ def test_userdata_official_api_and_html_parsers():
     }))
     assert btn_data.username == "demo" and btn_data.ratio == 2.0 and btn_data.bonus == 50000.0 and btn_data.join_at.startswith("2021-01-01")
 
-    # IPT 剥离 tTip Profile 标签，用户名不含 Profile 前缀
+    # IPT 剥离 tTip Profile 标签，用户名不含 Profile 前缀，并支持 /u/<uid> 补充等级与加入时间
     ipt_real = '<a href="/u/1980835" class="tTipWrap uname"><div class="tTip ttop">Profile</div>chdshitou</a> Uploaded: 323 GB Downloaded: 38.4 MB <a href="/mybonus.php">46572.8</a>'
     ipt_data = parse_userdata_response(SITE_MAP["ipt"], ipt_real)
     assert ipt_data.username == "chdshitou" and ipt_data.userid == "1980835" and ipt_data.bonus == 46572.8
+    from externalindexer.userdata import parse_ipt_profile_supplement
+    parse_ipt_profile_supplement(ipt_data, '<tr><th>Class</th><td>Power User</td></tr><tr><th>Join date</th><td>2022-05-01 12:00:00</td></tr>')
+    assert ipt_data.user_level == "Power User" and ipt_data.join_at == "2022-05-01 12:00:00"
 
     # HDB userdetails 补充解析等级、加入时间与做种体积
     from externalindexer.userdata import ParsedUserData as _PUD, parse_hdb_profile_supplement

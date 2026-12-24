@@ -304,6 +304,28 @@ def parse_hdb_profile_supplement(data: ParsedUserData, body: str) -> ParsedUserD
     return data
 
 
+def parse_ipt_profile_supplement(data: ParsedUserData, body: str) -> ParsedUserData:
+    """补充解析 IPTorrents /u/<uid> 个人页中的用户等级（Class）与加入时间（Join date）。"""
+    raw = body or ""
+    cleaned = re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", " ", raw, flags=re.S | re.I)
+    for m in re.finditer(r"<t[hd][^>]*>(.*?)</t[hd]>\s*<td[^>]*>(.*?)</td>", cleaned, re.S | re.I):
+        key = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(1))).split()).strip(" :：").lower()
+        val = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(2))).split()).strip()
+        if not val:
+            continue
+        if key in ("class", "user class", "rank") and not data.user_level:
+            data.user_level = _clean_user_level(val)
+        elif key in ("join date", "joined", "member since") and not data.join_at:
+            dm = re.search(r"\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?", val)
+            data.join_at = dm.group(0) if dm else val[:24]
+    if not data.user_level:
+        delimited = " ".join(html_lib.unescape(re.sub(r"</?(?:li|tr|td|div|p|br|span|a)\b[^>]*>", " | ", cleaned, flags=re.I)).split())
+        cm = re.search(r"Class\s*:\s*(?:\|\s*)*([^|]{2,32})", delimited, re.I)
+        if cm:
+            data.user_level = _clean_user_level(cm.group(1))
+    return data
+
+
 def _parse_hdspace_userdata(body: str) -> ParsedUserData:
     """专解析 HD-Space（XBTIT）状态栏：先去脚本与标签再提取 Rank/UP/DL/Ratio/Bonus/uid，兼容任意嵌套标签。"""
     raw = body or ""

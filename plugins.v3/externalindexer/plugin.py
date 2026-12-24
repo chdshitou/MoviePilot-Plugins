@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 from dataclasses import asdict
 from datetime import datetime
 import inspect
@@ -28,7 +29,7 @@ from .forms import form
 from .safety import SafetyBlockedError, SafetyGuard, is_cloudflare_or_block_html, redact
 from .userdata import (
     ParsedUserData, build_userdata_request,
-    parse_hdb_profile_supplement, parse_ptp_profile_supplement, parse_userdata_response,
+    parse_hdb_profile_supplement, parse_ipt_profile_supplement, parse_ptp_profile_supplement, parse_userdata_response,
 )
 
 
@@ -61,7 +62,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.2.14"
+    plugin_version = "0.2.15"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -553,9 +554,40 @@ class ExternalIndexer(PluginBase):
         hint = f" → 识别为「{' / '.join(hint_parts)}」" if hint_parts else ""
         self._log("info", f"收到 V3 搜索请求「{keyword or '*'}」{hint}，命中选中外站 {len(target_entries)} 个：{names}")
 
+        if len(target_entries) == 1:
+            sk, rec = target_entries[0]
+            return self._search_single_site(sk, rec, keyword=eff_kw, mtype=mtype, page=page, **eff_kwargs)
+
+        # 跨站受控并发（最多 4 并发），同站内部仍严格受 SafetyGuard 串行锁与每小时限频保护
+        max_workers = min(4, len(target_entries))
+        budget = max(int(self.cfg.timeout) + 10, 25)
+        results_by_key: dict[str, List[Any]] = {}
+        executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="ext-idx")
+        try:
+            future_map = {
+                executor.submit(
+                    self._search_single_site, sk, rec, keyword=eff_kw, mtype=mtype, page=page, **eff_kwargs
+                ): sk
+                for sk, rec in target_entries
+            }
+            try:
+                for fut in as_completed(future_map, timeout=budget):
+                    sk = future_map[fut]
+                    try:
+                        results_by_key[sk] = fut.result() or []
+                    except Exception as err:
+                        self._log("warning", f"{SITE_MAP[sk].short} 并发检索异常：{err}")
+                        results_by_key[sk] = []
+            except FuturesTimeoutError:
+                pending = [SITE_MAP[sk].short for fut, sk in future_map.items() if not fut.done()]
+                if pending:
+                    self._log("warning", f"跨站并发检索达到 {budget}s 总时限，已先行返回其余站点结果（未完成：{', '.join(pending)}）")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
         merged: List[Any] = []
-        for site_key, record in target_entries:
-            merged.extend(self._search_single_site(site_key, record, keyword=eff_kw, mtype=mtype, page=page, **eff_kwargs))
+        for sk, _ in target_entries:
+            merged.extend(results_by_key.get(sk, []))
         return merged
 
     async def async_search_torrents(self, site: Optional[dict] = None, keyword: str = None,
@@ -882,6 +914,19 @@ class ExternalIndexer(PluginBase):
                         p_status, p_body = self.host.execute_request(prof_req, timeout=self.cfg.timeout, proxy_url=self.cfg.proxy_url)
                         if p_status == 200 and p_body:
                             parse_hdb_profile_supplement(parsed, p_body)
+                    except Exception:
+                        pass
+                elif spec.key == "ipt" and parsed.userid.isdigit() and cred.cookie and (not parsed.user_level or not parsed.join_at):
+                    try:
+                        prof_req = RequestSpec(
+                            method="GET",
+                            url=f"{domain}/u/{parsed.userid}",
+                            headers={"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+                            cookies=cred.cookie,
+                        )
+                        p_status, p_body = self.host.execute_request(prof_req, timeout=self.cfg.timeout, proxy_url=self.cfg.proxy_url)
+                        if p_status == 200 and p_body:
+                            parse_ipt_profile_supplement(parsed, p_body)
                     except Exception:
                         pass
                 self._save_userdata_cache(site_key, parsed)
