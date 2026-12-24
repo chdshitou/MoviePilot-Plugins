@@ -58,7 +58,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.2.11"
+    plugin_version = "0.2.12"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -857,6 +857,8 @@ class ExternalIndexer(PluginBase):
                                 extra_err = f"，返回：{err_val}"
                         except Exception:
                             pass
+                    if status == 401 and cred.api_key:
+                        extra_err += f"，当前密钥长度={len(cred.api_key)}"
                     reason = f"HTTP {status or '网络异常'}（{body_len} 字节{extra_err}，疑似限流、代理不通或凭据无效）"
                     self.guard.trip_cooldown(site_key, reason, secrets)
                     self._log("warning", f"{spec.short} 用户统计失败并触发熔断（{mode_label}）：{reason}")

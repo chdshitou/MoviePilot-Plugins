@@ -113,16 +113,17 @@ def build_userdata_request(spec: SiteSpec, cred: SiteCredential, domain: str) ->
     if not cred.cookie:
         raise AdapterError(f"{spec.short} 未配置统计 Cookie，已跳过用户数据刷新", should_cooldown=False)
 
-    if spec.key == "hdf":
-        # HD-F 为 Gazelle 架构，直接走 ajax.php?action=index JSON 获取精确字节数与分享率
-        return RequestSpec(method="GET", url=f"{domain}/ajax.php?action=index", headers={"Accept": "application/json"}, cookies=cred.cookie)
+    html_headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
     if spec.key == "ipt":
         url = f"{domain}/t"
     elif spec.key == "bhd":
         url = f"{domain}/"
     else:
         url = f"{domain}/index.php"
-    return RequestSpec(method="GET", url=url, cookies=cred.cookie)
+    return RequestSpec(method="GET", url=url, headers=html_headers, cookies=cred.cookie)
 
 
 def _parse_btn_userdata(body: str) -> ParsedUserData:
@@ -278,19 +279,23 @@ def parse_ptp_profile_supplement(data: ParsedUserData, body: str) -> ParsedUserD
 
 
 def _parse_hdspace_userdata(body: str) -> ParsedUserData:
-    """专解析 HD-Space（XBTIT）状态栏：Rank/UP/DL/Ratio/Bonus/uid 均在 <table class='lista'> 内。"""
+    """专解析 HD-Space（XBTIT）状态栏：先去脚本与标签再提取 Rank/UP/DL/Ratio/Bonus/uid，兼容任意嵌套标签。"""
     raw = body or ""
-    user_m = re.search(r"Welcome\s+back\s*(?:<[^>]+>)*\s*([A-Za-z0-9_.-]{2,32})", raw, re.I)
-    username = html_lib.unescape(user_m.group(1)).strip() if user_m else ""
+    cleaned = re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", " ", raw, flags=re.S | re.I)
+    delimited = " ".join(html_lib.unescape(re.sub(r"</?(?:li|tr|td|div|p|br|span|a|font|b)\b[^>]*>", " | ", cleaned, flags=re.I)).split())
+    text = " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", cleaned)).split())
+
+    user_m = re.search(r"Welcome\s+back\s*(?:\|\s*)*([A-Za-z0-9_.-]{2,32})", delimited, re.I)
+    username = user_m.group(1).strip() if user_m else ""
     uid_m = re.search(r"usercp(?:&amp;|&)uid=(\d+)", raw, re.I)
     userid = uid_m.group(1) if uid_m else ""
-    rank_m = re.search(r"Rank\s*:\s*([^<\r\n|]{2,28})", raw, re.I)
-    user_level = _clean_user_level(html_lib.unescape(rank_m.group(1))) if rank_m else ""
+    rank_m = re.search(r"Rank\s*:\s*(?:\|\s*)*([^|]{2,28})", delimited, re.I)
+    user_level = _clean_user_level(rank_m.group(1)) if rank_m else ""
     size_pat = r"(\d[\d\s,.]*\s*[KMGTPE]?i?B)"
-    up_m = re.search(r"\bUP\s*:\s*" + size_pat, raw, re.I)
-    dn_m = re.search(r"\bDL\s*:\s*" + size_pat, raw, re.I)
-    rt_m = re.search(r"\bRatio\s*:\s*(---|\d[\d.,]*|∞|inf)", raw, re.I)
-    bn_m = re.search(r"\bBonus\s*:\s*([\d,.\s]+)", raw, re.I)
+    up_m = re.search(r"\bUP\s*:\s*" + size_pat, text, re.I)
+    dn_m = re.search(r"\bDL\s*:\s*" + size_pat, text, re.I)
+    rt_m = re.search(r"\bRatio\s*:\s*(---|\d[\d.,]*|∞|inf)", text, re.I)
+    bn_m = re.search(r"\bBonus\s*:\s*([\d,.\s]+)", text, re.I)
     upload = _parse_size_bytes(up_m.group(1)) if up_m else 0
     download = _parse_size_bytes(dn_m.group(1)) if dn_m else 0
     ratio = _to_float(rt_m.group(1)) if rt_m else 0.0

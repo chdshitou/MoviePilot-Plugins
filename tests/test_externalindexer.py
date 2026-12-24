@@ -616,14 +616,19 @@ def test_userdata_official_api_and_html_parsers():
     assert hds_real_data.username == "chdshitou" and hds_real_data.userid == "215264"
     assert hds_real_data.user_level == "Members" and hds_real_data.ratio == 0.0 and hds_real_data.bonus == 18021.10
 
-    # HD-F 走 ajax.php?action=index JSON 获取精确字节数与分享率
+    # HD-Space 含嵌套 HTML 标签的状态栏也能准确提取 UP/DL/Rank/Bonus
+    hds_nested = (
+        '<td>Welcome back <font>chdshitou</font></td>'
+        '<td>Rank: <b>Members</b></td><td>UP: <font color="green">30.09 GB</font></td>'
+        '<td>DL: <font color="red">0.00 KB</font></td><td>Ratio: <b>---</b></td>'
+        '<td>Bonus: <a href="seedbonus">18,021.10</a></td><td><a href="index.php?page=usercp&amp;uid=215264">Panel</a></td>'
+    )
+    hds_nested_data = parse_userdata_response(SITE_MAP["hdspace"], hds_nested)
+    assert hds_nested_data.user_level == "Members" and hds_nested_data.upload > 30 * 1024**3 and hds_nested_data.bonus == 18021.10
+
+    # HD-F 走 index.php HTML（避免 hdf.world ajax.php?action=index 404）
     hdf_req = build_userdata_request(SITE_MAP["hdf"], SiteCredential(cookie="session=ok"), SITE_MAP["hdf"].domain)
-    assert "ajax.php?action=index" in hdf_req.url
-    hdf_json_data = parse_userdata_response(SITE_MAP["hdf"], json.dumps({
-        "status": "success",
-        "response": {"username": "chdshitou", "id": 55, "userstats": {"uploaded": 166433080000000, "downloaded": 19649640000, "ratio": 8470.03, "class": "HD-Addict"}}
-    }))
-    assert hdf_json_data.username == "chdshitou" and hdf_json_data.download == 19649640000 and abs(hdf_json_data.ratio - 8470.03) < 0.05
+    assert hdf_req.url.endswith("/index.php")
 
     # RED 自动剥离误贴的 Bearer/token 前缀
     red_req = build_userdata_request(SITE_MAP["red"], SiteCredential(api_key="Bearer abc.123"), SITE_MAP["red"].domain)
