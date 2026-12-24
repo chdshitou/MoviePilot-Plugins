@@ -18,7 +18,10 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from .adapters import AdapterError, ParsedTorrent, SearchQuery, build_request, parse_response
-from .compat import Host, MediaSource, PluginBase, TorrentInfo, build_site_userdata, logger, require_admin, settings
+from .compat import (
+    Host, MediaSource, PluginBase, TorrentInfo,
+    build_site_connection_result, build_site_userdata, logger, require_admin, settings,
+)
 from .config import Config, SITE_MAP, SITE_SPECS, SiteCredential, site_key_from_domain
 from .enrich import NativeSubtitleEnricher
 from .forms import form
@@ -55,7 +58,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.2.5"
+    plugin_version = "0.2.6"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -218,7 +221,7 @@ class ExternalIndexer(PluginBase):
         return form(enabled_sites=self.cfg.enabled_sites)
 
     def get_module(self) -> Dict[str, Any]:
-        """接管宿主检索与按需用户统计；仅处理本插件托管站点，其他站点原样放行。"""
+        """接管宿主检索、官方 API 连通性测试与按需用户统计；仅处理本插件托管站点，其他站点原样放行。"""
         return {
             "search_torrents": self.search_torrents,
             "async_search_torrents": self.async_search_torrents,
@@ -226,6 +229,7 @@ class ExternalIndexer(PluginBase):
             "async_refresh_torrents": self.async_refresh_torrents,
             "refresh_userdata": self.refresh_userdata,
             "async_refresh_userdata": self.async_refresh_userdata,
+            "test_site": self.test_site,
         }
 
     def get_page(self) -> list[dict]:
@@ -744,6 +748,67 @@ class ExternalIndexer(PluginBase):
             err_msg="",
         )
 
+    def _effective_cred(self, site_key: str, site: Optional[dict], domain: str) -> SiteCredential:
+        base_cred = self.cfg.credentials[site_key]
+        bare = (urlsplit(domain).hostname or "").lower()
+        cookie = base_cred.cookie or str((site or {}).get("cookie") or "").strip()
+        if not cookie and bare and hasattr(self.host, "get_site_cookie"):
+            cookie = self.host.get_site_cookie(bare)
+        return SiteCredential(
+            api_user=base_cred.api_user or str((site or {}).get("token") or "").strip(),
+            api_key=base_cred.api_key or str((site or {}).get("apikey") or "").strip(),
+            username=base_cred.username or str((site or {}).get("token") or "").strip(),
+            passkey=base_cred.passkey or str((site or {}).get("apikey") or "").strip(),
+            rss_key=base_cred.rss_key,
+            cookie=cookie,
+            domain=base_cred.domain,
+        )
+
+    def test_site(self, site: Optional[dict] = None, **kwargs) -> Optional[Any]:
+        """接管官方 API 站点的「测试连通性」，避免 BTN/PTP/HDB/BHD/BLU/ACM/FL/RED 因无 Cookie 误报失效。"""
+        if not site:
+            return None
+        site_key = self._resolve_managed_key(site)
+        if not site_key:
+            return None
+        spec = SITE_MAP[site_key]
+        # Tier 3 Cookie HTML 站点交还 MP 宿主内置的网页/Cookie 检测
+        if spec.tier == "tier3_html":
+            return None
+        domain = self.cfg.effective_domain(site_key)
+        cred = self._effective_cred(site_key, site, domain)
+        secrets = cred.secret_values()
+        try:
+            # 优先走轻量官方用户接口（BTN/BLU/ACM/ANT/AR/RED），否则走官方搜索 API
+            if spec.protocol in ("btn_rpc", "unit3d_api", "gazelle_json"):
+                req = build_userdata_request(spec, cred, domain)
+            else:
+                req = build_request(spec, cred, domain, SearchQuery(keyword="tt0133093"))
+        except AdapterError as err:
+            return build_site_connection_result(True, False, redact(str(err), secrets), cookie_verified=False)
+
+        try:
+            with self.guard.acquire(site_key):
+                status, body = self.host.execute_request(req, timeout=self.cfg.timeout, proxy_url=self.cfg.proxy_url)
+                if status == 0 or is_cloudflare_or_block_html(body, status):
+                    reason = f"HTTP {status or '网络异常'}（疑似限流、代理不通或凭据无效）"
+                    self.guard.trip_cooldown(site_key, reason, secrets)
+                    return build_site_connection_result(True, False, f"{spec.short} API 测试失败：{reason}", cookie_verified=False)
+                if spec.protocol in ("btn_rpc", "unit3d_api", "gazelle_json"):
+                    parsed = parse_userdata_response(spec, body)
+                    self._save_userdata_cache(site_key, parsed)
+                    return build_site_connection_result(
+                        True, True, f"{spec.short} 官方 API 连接正常（用户：{parsed.username or 'OK'}）", cookie_verified=False
+                    )
+                parse_response(spec, cred, domain, body)
+                return build_site_connection_result(True, True, f"{spec.short} 官方 API 连接正常", cookie_verified=False)
+        except SafetyBlockedError as err:
+            return build_site_connection_result(True, False, redact(str(err), secrets), cookie_verified=False)
+        except AdapterError as err:
+            return build_site_connection_result(True, False, redact(str(err), secrets), cookie_verified=False)
+        except Exception as err:
+            return build_site_connection_result(True, False, redact(f"{type(err).__name__}: {err}", secrets), cookie_verified=False)
+
     def refresh_userdata(self, site: Optional[dict] = None,
                          _manual_refresh: Optional[bool] = None, **kwargs) -> Optional[Any]:
         """按需用户统计入口：绝不后台定时轮询；未重新点击时永久返回上次缓存，仅手动点击时拉取。"""
@@ -769,16 +834,7 @@ class ExternalIndexer(PluginBase):
             self._log("info", f"{spec.short} 命中 60 秒防连点缓存，未重复请求站点")
             return self._to_site_userdata(cached, site, spec.short, domain)
 
-        base_cred = self.cfg.credentials[site_key]
-        cred = SiteCredential(
-            api_user=base_cred.api_user or str(site.get("token") or "").strip(),
-            api_key=base_cred.api_key or str(site.get("apikey") or "").strip(),
-            username=base_cred.username or str(site.get("token") or "").strip(),
-            passkey=base_cred.passkey or str(site.get("apikey") or "").strip(),
-            rss_key=base_cred.rss_key,
-            cookie=base_cred.cookie or str(site.get("cookie") or "").strip(),
-            domain=base_cred.domain,
-        )
+        cred = self._effective_cred(site_key, site, domain)
         secrets = cred.secret_values()
         try:
             req = build_userdata_request(spec, cred, domain)

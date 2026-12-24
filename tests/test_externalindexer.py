@@ -66,6 +66,9 @@ def ext_plugin(monkeypatch):
         MediaSource=MediaSource,
         TorrentInfo=TorrentInfo,
         build_site_userdata=lambda **kw: dict(kw),
+        build_site_connection_result=lambda supported, success, message, cookie_verified=False: dict(
+            supported=supported, success=success, message=message, cookie_verified=cookie_verified
+        ),
         logger=logging.getLogger("ext-test"),
         require_admin=lambda: None,
         settings=types.SimpleNamespace(USER_AGENT="TestUA", PROXY=None),
@@ -601,3 +604,23 @@ def test_refresh_userdata_blocks_polling_and_keeps_permanent_cache(ext_plugin):
 
     # 5. 非托管站点交还宿主
     assert ext_plugin.refresh_userdata(site={"id": 9, "domain": "zhuque.in"}, _manual_refresh=True) is None
+
+
+def test_site_connectivity_and_non_empty_userid_and_clean_form(ext_plugin):
+    # 1. 表单不再出现 TL/朱雀 提示
+    components, _ = form()
+    assert "TL" not in json.dumps(components, ensure_ascii=False) and "朱雀" not in json.dumps(components, ensure_ascii=False)
+
+    # 2. UNIT3D 无 id 字段时自动以 username 兜底 userid，确保 MP V3 正常落库
+    from externalindexer.userdata import parse_userdata_response
+    blu = parse_userdata_response(SITE_MAP["blu"], json.dumps({"username": "blu_u", "uploaded": "1 GiB", "downloaded": "1 GiB"}))
+    assert blu.userid == "blu_u"
+
+    # 3. BTN 连通性测试走官方 API（无需 Cookie），Tier 3 交还宿主
+    ext_plugin.init_plugin({"enabled": True, "enabled_sites": ["btn", "ipt"], "btn_api_key": "bk", "ipt_cookie": "c=1"})
+    ext_plugin.host.next_response = (200, json.dumps({
+        "result": {"Username": "btn_u", "UserID": "7", "Class": "Master", "Upload": "100", "Download": "50"}
+    }))
+    res = ext_plugin.test_site(site={"id": 101, "domain": "broadcasthe.net"})
+    assert res["supported"] is True and res["success"] is True and res["cookie_verified"] is False
+    assert ext_plugin.test_site(site={"id": 102, "domain": "iptorrents.com"}) is None

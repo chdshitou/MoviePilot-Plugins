@@ -19,12 +19,13 @@
   "ExternalIndexer": {
     "name": "外站索引扩展",
     "description": "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED/HD-F/HD-Space/HD-T/IPT/BlueBird 等 15 个外站，官方 API 优先、强制限频与异常熔断。",
-    "version": "0.2.5",
+    "version": "0.2.6",
     "icon": "spider.png",
     "author": "chdshitou",
     "level": 1,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v0.2.6": "新增接管 MP V3 test_site 连通性测试（BTN/PTP/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 直接走官方 API 检测，彻底解决 BTN 无 Cookie 误报失效）；修复部分站点解析后 userid 为空导致 MP V3 拒绝写入站点用户数据表的问题，并兼容回退读取 SiteOper 中的 Cookie；删除设置页中“TL 与朱雀请直接使用 MoviePilot 原生适配”提示。",
       "v0.2.5": "按站点真实能力修正检索优先级（AR/RED/BlueBird/HD-Space 改用英文片名直搜，不再发 IMDb ID）；新增按需用户统计（BTN/BLU/ACM/ANT/AR/RED 走官方 API，PTP/HDB/BHD/FL 可选填统计专用 Cookie 且搜索仍 100% 走官方 API；硬禁止后台定时轮询，仅手动点击刷新时请求并永久保留上次缓存）。",
       "v0.2.4": "修复 V3 搜索未按用户勾选站点过滤导致未选中外站（如 IPT）被一同搜索的 Bug（从宿主权威调用帧精准还原选中站点与 mediainfo）；新增中文关键词自动转译为 IMDb/TMDB ID 与英文片名，解决 PTP/FL/BHD/HDB 搜中文片名返回 0 条的问题。",
       "v0.2.3": "修复 extra_min_interval 超过 60 秒时抛异常导致整个插件加载失败、旧站点失效且新站点无法同步的 Bug（放宽范围至 0～3600 秒并对数值参数做安全钳位，不再阻断初始化）。",

@@ -57,7 +57,7 @@ def form(enabled_sites: Optional[Iterable[str]] = None):
                   hint="1～168（最多 7 天），默认 24；PTP/BTN/HDB/BHD 仅手动点开首页时请求。"),
             field("enabled_sites", "选择要启用的站点", "VSelect", site_items,
                   multiple=True, chips=True, md=12,
-                  hint="仅选中的站点会同步到站点管理并接管检索；TL 与朱雀请直接使用 MoviePilot 原生适配。"),
+                  hint="仅选中的站点会同步到站点管理并接管检索。"),
             field("proxy_url", "专用固定代理地址（推荐）", md=8,
                   hint="例如 http://127.0.0.1:7890 或 socks5://...；留空使用系统代理。"),
             field("extra_min_interval", "额外请求间隔（秒）", type="number", md=4,

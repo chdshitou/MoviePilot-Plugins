@@ -33,6 +33,10 @@ try:
     SiteUserData = symbol(("app.schemas.site", "app.schemas"), "SiteUserData")
 except ImportError:
     SiteUserData = None
+try:
+    SiteConnectionResult = symbol(("app.application.site.protocol",), "SiteConnectionResult")
+except ImportError:
+    SiteConnectionResult = None
 
 
 def build_site_userdata(**fields: Any) -> Any:
@@ -42,6 +46,18 @@ def build_site_userdata(**fields: Any) -> Any:
     allowed = getattr(SiteUserData, "model_fields", None) or getattr(SiteUserData, "__fields__", None)
     payload = {k: v for k, v in fields.items() if (allowed is None or k in allowed)}
     return SiteUserData(**payload)
+
+
+def build_site_connection_result(supported: bool, success: bool, message: str, cookie_verified: bool = False) -> Any:
+    """构造兼容 MoviePilot V3 SiteChain.test() 的 SiteConnectionResult 对象。"""
+    if SiteConnectionResult is None:
+        return dict(supported=supported, success=success, message=message, cookie_verified=cookie_verified)
+    return SiteConnectionResult(
+        supported=supported,
+        success=success,
+        message=message,
+        cookie_verified=cookie_verified,
+    )
 
 
 class Host:
@@ -117,6 +133,15 @@ class Host:
     def notify_sites_updated(self, plugin_name: str) -> None:
         """通知宿主刷新站点与搜索下拉列表。"""
         eventmanager.send_event(EventType.SiteUpdated, {"plugin_id": plugin_name})
+
+    def get_site_cookie(self, domain: str) -> str:
+        """回退读取站点管理表中的 Cookie（兼容 CookieCloud 同步）。"""
+        try:
+            site_oper_cls = symbol(("app.db.site_oper",), "SiteOper")
+            site = site_oper_cls().get_by_domain(domain)
+            return str(getattr(site, "cookie", "") or "").strip() if site else ""
+        except Exception:
+            return ""
 
     def system_indexer_sites(self) -> list[int]:
         """读取宿主系统「搜索站点」（IndexerSites）默认选中范围。"""

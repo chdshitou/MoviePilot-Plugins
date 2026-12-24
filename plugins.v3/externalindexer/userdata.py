@@ -45,7 +45,7 @@ def _to_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
-def _stamp_now(data: ParsedUserData) -> ParsedUserData:
+def _stamp_now(data: ParsedUserData, fallback_uid: str = "") -> ParsedUserData:
     now = datetime.now()
     if not data.updated_day:
         data.updated_day = now.strftime("%Y-%m-%d")
@@ -53,6 +53,9 @@ def _stamp_now(data: ParsedUserData) -> ParsedUserData:
         data.updated_time = now.strftime("%H:%M:%S")
     if data.ratio == 0.0 and data.upload > 0 and data.download > 0:
         data.ratio = round(data.upload / data.download, 2)
+    # MoviePilot V3 强依赖 userid 非空才会落库展示（if userdata and userdata.userid）
+    if not data.userid:
+        data.userid = data.username or fallback_uid
     return data
 
 
@@ -129,10 +132,10 @@ def _parse_btn_userdata(body: str) -> ParsedUserData:
         bonus=_to_float(res.get("Bonus")),
         seeding=_to_int(res.get("ActiveSeeding") or res.get("Seeding")),
         leeching=_to_int(res.get("ActiveLeeching") or res.get("Leeching")),
-    ))
+    ), fallback_uid="btn")
 
 
-def _parse_unit3d_userdata(body: str) -> ParsedUserData:
+def _parse_unit3d_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
     data = json.loads(body)
     if not isinstance(data, dict) or not data.get("username"):
         raise AdapterError("UNIT3D /api/user 返回结构异常", should_cooldown=False)
@@ -147,7 +150,7 @@ def _parse_unit3d_userdata(body: str) -> ParsedUserData:
         bonus=_to_float(data.get("seedbonus") or data.get("bon")),
         seeding=_to_int(data.get("seeding")),
         leeching=_to_int(data.get("leeching")),
-    ))
+    ), fallback_uid=spec.key)
 
 
 def _parse_gazelle_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
@@ -169,7 +172,7 @@ def _parse_gazelle_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
         seeding=_to_int(stats.get("seeding") or resp.get("seeding")),
         leeching=_to_int(stats.get("leeching") or resp.get("leeching")),
         message_unread=_to_int(notifs.get("messages")),
-    ))
+    ), fallback_uid=spec.key)
 
 
 def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
@@ -249,7 +252,7 @@ def _parse_html_userdata(body: str, spec: SiteSpec) -> ParsedUserData:
         bonus=bonus,
         seeding=seeding,
         leeching=leeching,
-    ))
+    ), fallback_uid=spec.key)
 
 
 def parse_userdata_response(spec: SiteSpec, body: str) -> ParsedUserData:
@@ -258,7 +261,7 @@ def parse_userdata_response(spec: SiteSpec, body: str) -> ParsedUserData:
         if spec.protocol == "btn_rpc":
             return _parse_btn_userdata(body)
         if spec.protocol == "unit3d_api":
-            return _parse_unit3d_userdata(body)
+            return _parse_unit3d_userdata(body, spec)
         if spec.protocol == "gazelle_json":
             return _parse_gazelle_userdata(body, spec)
         return _parse_html_userdata(body, spec)
