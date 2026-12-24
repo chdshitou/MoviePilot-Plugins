@@ -29,6 +29,19 @@ EventType = symbol(("app.schemas.types",), "EventType")
 MediaSource = symbol(("app.schemas.types",), "MediaSource")
 TorrentInfo = symbol(("app.sdk.media", "app.core.context"), "TorrentInfo")
 require_admin = symbol(("app.api.dependencies.auth",), "get_current_active_superuser")
+try:
+    SiteUserData = symbol(("app.schemas.site", "app.schemas"), "SiteUserData")
+except ImportError:
+    SiteUserData = None
+
+
+def build_site_userdata(**fields: Any) -> Any:
+    """构造兼容当前 MoviePilot V3 版本的 SiteUserData 实例（自动过滤未知字段）。"""
+    if SiteUserData is None:
+        return dict(fields)
+    allowed = getattr(SiteUserData, "model_fields", None) or getattr(SiteUserData, "__fields__", None)
+    payload = {k: v for k, v in fields.items() if (allowed is None or k in allowed)}
+    return SiteUserData(**payload)
 
 
 class Host:

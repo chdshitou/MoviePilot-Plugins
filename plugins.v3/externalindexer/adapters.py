@@ -256,8 +256,10 @@ def build_request(spec: SiteSpec, cred: SiteCredential, domain: str, query: Sear
         else:
             raise AdapterError(f"{spec.name} 未配置必填凭据：API Key" + (" 或 Cookie" if spec.key != "red" else ""))
         params = {"action": "browse", "page": max(1, query.page + 1)}
-        if term:
-            params["searchstr"] = term
+        # AR 与 RED 不支持按 IMDb ID 检索，直接使用英文片名/关键词；ANT 支持 IMDb ID
+        search_val = query.keyword.strip() if spec.key in ("ar", "red") else term
+        if search_val:
+            params["searchstr"] = search_val
         return RequestSpec(
             method="GET",
             url=f"{domain}/ajax.php?{urlencode(params)}",
@@ -272,7 +274,9 @@ def build_request(spec: SiteSpec, cred: SiteCredential, domain: str, query: Sear
         return RequestSpec("GET", f"{domain}/torrents.php?{urlencode(params)}", cookies=cookie)
     if proto == "xbtit_html":
         if spec.key == "hdspace":
-            params = {"page": "torrents", "search": term, "active": "0"}
+            # HD-Space 默认 search 字段按标题匹配，直接使用英文片名避免发 tt... 返回 0 条
+            kw = query.keyword.strip()
+            params = {"page": "torrents", "search": kw, "active": "0"}
             return RequestSpec("GET", f"{domain}/index.php?{urlencode(params)}", cookies=cookie)
         params = {"search": term, "active": "0"}
         return RequestSpec("GET", f"{domain}/torrents.php?{urlencode(params)}", cookies=cookie)
@@ -281,7 +285,9 @@ def build_request(spec: SiteSpec, cred: SiteCredential, domain: str, query: Sear
         url = f"{domain}/t?{urlencode(params)}" if params else f"{domain}/t"
         return RequestSpec("GET", url, cookies=cookie)
     if proto == "bluebird_html":
-        params = {"search": term} if term else {}
+        # BlueBird browse.php?search= 仅按片名检索，不识别 IMDb ID
+        kw = query.keyword.strip()
+        params = {"search": kw} if kw else {}
         url = f"{domain}/browse.php?{urlencode(params)}" if params else f"{domain}/browse.php"
         return RequestSpec("GET", url, cookies=cookie)
 

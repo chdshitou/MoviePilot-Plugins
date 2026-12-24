@@ -66,12 +66,18 @@ def form(enabled_sites: Optional[Iterable[str]] = None):
     )
 
     auth_labels = {
-        "api_user": ("ApiUser", "password"),
-        "api_key": ("API Key / Token", "password"),
-        "username": ("Username", "text"),
-        "passkey": ("Passkey", "password"),
-        "rss_key": ("RSS Key（可选，用于免登下载直链）", "password"),
-        "cookie": ("Cookie", "password"),
+        "api_user": ("ApiUser", "password", "api_user", ""),
+        "api_key": ("API Key / Token", "password", "api_key", ""),
+        "username": ("Username", "text", "username", ""),
+        "passkey": ("Passkey", "password", "passkey", ""),
+        "rss_key": ("RSS Key（可选，用于免登下载直链）", "password", "rss_key", ""),
+        "cookie": ("Cookie", "password", "cookie", ""),
+        "stats_cookie": (
+            "统计专用 Cookie（可选）",
+            "password",
+            "cookie",
+            "仅手动点击刷新站点数据时用于读取个人统计，绝不定时轮询；搜索与下载仍 100% 走官方 API。",
+        ),
     }
 
     active_set = set(enabled_sites or ())
@@ -80,10 +86,12 @@ def form(enabled_sites: Optional[Iterable[str]] = None):
     ordered_specs = sorted(SITE_SPECS, key=lambda s: (0 if s.key in active_set else 1))
     for spec in ordered_specs:
         cols = []
-        md_size = 12 if len(spec.auth_fields) == 1 else 6
+        base_fields = [a for a in spec.auth_fields if a != "stats_cookie"]
+        md_size = 12 if len(base_fields) == 1 else 6
         for auth in spec.auth_fields:
-            label_text, input_type = auth_labels[auth]
-            cols.append(field(f"{spec.key}_{auth}", label_text, type=input_type, md=md_size))
+            label_text, input_type, attr_name, hint_text = auth_labels[auth]
+            col_md = 12 if auth == "stats_cookie" else md_size
+            cols.append(field(f"{spec.key}_{attr_name}", label_text, type=input_type, hint=hint_text, md=col_md))
         title_text = f"{spec.short}（已启用）" if spec.key in active_set else spec.short
         panels.append(dict(
             component="VExpansionPanel",

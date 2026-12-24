@@ -24,30 +24,30 @@ class SiteSpec:
 
 
 SITE_SPECS: tuple[SiteSpec, ...] = (
-    # Tier 1：珍贵大站，100% 官方 API，严禁 Cookie 与自动扫首页
+    # Tier 1：珍贵大站，搜索 100% 走官方 API；可选填统计专用 Cookie（仅手动刷新统计时用，严禁轮询）
     SiteSpec("ptp", "PassThePopcorn", "PTP", "https://passthepopcorn.me", "tier1_api", "ptp_api",
-             ("api_user", "api_key"), SitePolicy("tier1_api", 5.0, 60, 1800, allow_refresh=False, api_only=True),
-             "电影", "官方 JSON API（ApiUser + ApiKey），严禁抓网页"),
+             ("api_user", "api_key", "stats_cookie"), SitePolicy("tier1_api", 5.0, 60, 1800, allow_refresh=False, api_only=True),
+             "电影", "搜索走官方 JSON API（ApiUser + ApiKey）；统计 Cookie 选填，仅手动点击刷新数据时用"),
     SiteSpec("btn", "BroadcasTheNet", "BTN", "https://broadcasthe.net", "tier1_api", "btn_rpc",
              ("api_key",), SitePolicy("tier1_api", 5.0, 60, 3600, allow_refresh=False, api_only=True),
-             "剧集", "官方 JSON-RPC API，插件硬限 ≤60 次/小时（远低于官方 150/h 红线）"),
+             "剧集", "官方 JSON-RPC API（搜索与用户统计均走官方接口），硬限 ≤60 次/小时"),
     SiteSpec("hdb", "HDBits", "HDB", "https://hdbits.org", "tier1_api", "hdb_api",
-             ("username", "passkey"), SitePolicy("tier1_api", 5.0, 60, 1800, allow_refresh=False, api_only=True),
-             "电影/剧集", "官方 POST /api/torrents（Username + Passkey）"),
+             ("username", "passkey", "stats_cookie"), SitePolicy("tier1_api", 5.0, 60, 1800, allow_refresh=False, api_only=True),
+             "电影/剧集", "搜索走官方 POST /api/torrents；统计 Cookie 选填，仅手动点击刷新数据时用"),
     SiteSpec("bhd", "BeyondHD", "BHD", "https://beyond-hd.me", "tier1_api", "bhd_api",
-             ("api_key", "rss_key"), SitePolicy("tier1_api", 5.0, 60, 1800, allow_refresh=False, api_only=True),
-             "电影/剧集", "官方 F3NIX API（API Key + 可选 RSS Key 直链下载）"),
+             ("api_key", "rss_key", "stats_cookie"), SitePolicy("tier1_api", 5.0, 60, 1800, allow_refresh=False, api_only=True),
+             "电影/剧集", "搜索走官方 F3NIX API；统计 Cookie 选填，仅手动点击刷新数据时用"),
 
     # Tier 2：标准官方 API / Gazelle JSON 站
     SiteSpec("blu", "Blutopia", "BLU", "https://blutopia.cc", "tier2_api", "unit3d_api",
              ("api_key",), SitePolicy("tier2_api", 3.0, 100, 1200, allow_refresh=False, api_only=True),
-             "电影/剧集", "Unit3D 官方 API Token，支持 TMDB/IMDb 精准直搜"),
+             "电影/剧集", "Unit3D 官方 API Token（搜索与统计均走官方接口），支持 TMDB/IMDb 精准直搜"),
     SiteSpec("acm", "AsianCinema", "ACM", "https://eiga.moi", "tier2_api", "unit3d_api",
              ("api_key",), SitePolicy("tier2_api", 3.0, 100, 1200, allow_refresh=False, api_only=True),
-             "电影/剧集", "Unit3D 官方 API Token（主域 eiga.moi），支持 TMDB/IMDb 精准直搜"),
+             "电影/剧集", "Unit3D 官方 API Token（主域 eiga.moi，搜索与统计均走官方接口）"),
     SiteSpec("fl", "FileList", "FL", "https://filelist.io", "tier2_api", "filelist_api",
-             ("username", "passkey"), SitePolicy("tier2_api", 3.0, 100, 1200, allow_refresh=False, api_only=True),
-             "电影/剧集/动漫", "官方 api.php JSON 接口，支持 IMDb 直搜"),
+             ("username", "passkey", "stats_cookie"), SitePolicy("tier2_api", 3.0, 100, 1200, allow_refresh=False, api_only=True),
+             "电影/剧集/动漫", "搜索走官方 api.php JSON；统计 Cookie 选填，仅手动点击刷新数据时用"),
     SiteSpec("ant", "Anthelion", "ANT", "https://anthelion.me", "tier2_api", "gazelle_json",
              ("api_key", "cookie"), SitePolicy("tier2_api", 4.0, 80, 1800, allow_refresh=False, api_only=True),
              "电影", "Gazelle 官方 API Key（优先）或 Cookie JSON 检索"),

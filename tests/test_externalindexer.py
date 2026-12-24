@@ -65,6 +65,7 @@ def ext_plugin(monkeypatch):
         Host=Host,
         MediaSource=MediaSource,
         TorrentInfo=TorrentInfo,
+        build_site_userdata=lambda **kw: dict(kw),
         logger=logging.getLogger("ext-test"),
         require_admin=lambda: None,
         settings=types.SimpleNamespace(USER_AGENT="TestUA", PROXY=None),
@@ -506,3 +507,97 @@ def test_v3_search_respects_frame_selected_sites_and_translates_cn_keyword(ext_p
     assert len(ext_plugin.host.requests) == 1
     assert "tt32376165" in ext_plugin.host.requests[0][0].url
     assert "%E6%88%91%E6%BC%94" not in ext_plugin.host.requests[0][0].url
+
+
+def test_search_priority_avoids_imdb_for_title_only_sites_and_isolates_stats_cookie():
+    q = SearchQuery(keyword="I Play Rocky", imdb_id="tt32376165", tmdb_id="1287742")
+
+    # AR / RED / BlueBird / HD-Space 必须直接使用英文片名，绝不发 tt...
+    ar_req = build_request(SITE_MAP["ar"], SiteCredential(api_key="ak"), SITE_MAP["ar"].domain, q)
+    assert "I+Play+Rocky" in ar_req.url and "tt32376165" not in ar_req.url
+
+    red_req = build_request(SITE_MAP["red"], SiteCredential(api_key="rk"), SITE_MAP["red"].domain, q)
+    assert "I+Play+Rocky" in red_req.url and "tt32376165" not in red_req.url
+
+    bb_req = build_request(SITE_MAP["bluebird"], SiteCredential(cookie="c=1"), SITE_MAP["bluebird"].domain, q)
+    assert "I+Play+Rocky" in bb_req.url and "tt32376165" not in bb_req.url
+
+    hds_req = build_request(SITE_MAP["hdspace"], SiteCredential(cookie="c=1"), SITE_MAP["hdspace"].domain, q)
+    assert "I+Play+Rocky" in hds_req.url and "tt32376165" not in hds_req.url
+
+    # 即使 PTP 填了统计专用 Cookie，搜索请求仍 100% 走官方 API 且绝不携带 Cookie
+    ptp_req = build_request(
+        SITE_MAP["ptp"],
+        SiteCredential(api_user="u1", api_key="k1", cookie="session=secret"),
+        SITE_MAP["ptp"].domain,
+        q,
+    )
+    assert "tt32376165" in ptp_req.url
+    assert ptp_req.cookies == ""
+
+
+def test_userdata_official_api_and_html_parsers():
+    from externalindexer.userdata import build_userdata_request, parse_userdata_response
+
+    # BTN 官方 RPC userInfo
+    btn_req = build_userdata_request(SITE_MAP["btn"], SiteCredential(api_key="bk"), SITE_MAP["btn"].domain)
+    assert btn_req.json_body["method"] == "userInfo" and btn_req.cookies == ""
+    btn_data = parse_userdata_response(SITE_MAP["btn"], json.dumps({
+        "result": {"Username": "demo", "UserID": "99", "Class": "Master", "Upload": "2147483648", "Download": "1073741824", "Bonus": "50000"}
+    }))
+    assert btn_data.username == "demo" and btn_data.ratio == 2.0 and btn_data.bonus == 50000.0
+
+    # BLU 官方 UNIT3D /api/user
+    blu_req = build_userdata_request(SITE_MAP["blu"], SiteCredential(api_key="tok"), SITE_MAP["blu"].domain)
+    assert blu_req.url.endswith("/api/user") and blu_req.cookies == ""
+    blu_data = parse_userdata_response(SITE_MAP["blu"], json.dumps({
+        "username": "blu_user", "group": "Seeder", "uploaded": "10 GiB", "downloaded": "2 GiB", "ratio": "5.0", "seedbonus": "1234.5", "seeding": 12
+    }))
+    assert blu_data.username == "blu_user" and blu_data.seeding == 12 and blu_data.ratio == 5.0
+
+    # PTP 可选统计 Cookie HTML 解析
+    ptp_req = build_userdata_request(SITE_MAP["ptp"], SiteCredential(api_user="u", api_key="k", cookie="session=abc"), SITE_MAP["ptp"].domain)
+    assert ptp_req.cookies == "session=abc"
+    ptp_html = '<div class="bar"><a href="user.php?id=777">alice</a> Uploaded: 5.5 TiB Downloaded: 1.1 TiB Ratio: 5.00 Points: 120,500 Seeding: 42</div>'
+    ptp_data = parse_userdata_response(SITE_MAP["ptp"], ptp_html)
+    assert ptp_data.username == "alice" and ptp_data.userid == "777" and ptp_data.ratio == 5.0 and ptp_data.seeding == 42
+
+    # BlueBird 俄语 HTML 状态栏解析
+    bb_html = '<div><a href="userdetails.php?id=88">ivan</a> Раздал: 500 GB Скачал: 100 GB Рейтинг: 5.00 Бонусы: 320</div>'
+    bb_data = parse_userdata_response(SITE_MAP["bluebird"], bb_html)
+    assert bb_data.username == "ivan" and bb_data.ratio == 5.0 and bb_data.bonus == 320.0
+
+
+def test_refresh_userdata_blocks_polling_and_keeps_permanent_cache(ext_plugin):
+    ext_plugin.init_plugin({
+        "enabled": True,
+        "enabled_sites": ["btn"],
+        "btn_api_key": "bk",
+    })
+    site = {"id": 101, "name": "BTN", "domain": "broadcasthe.net"}
+    ext_plugin.host.requests.clear()
+    ext_plugin.host.next_response = (200, json.dumps({
+        "result": {"Username": "tester", "UserID": "12", "Class": "Guru", "Upload": "10737418240", "Download": "2147483648", "Bonus": "999"}
+    }))
+
+    # 1. 后台定时任务（无缓存时）：严禁发请求，返回 None
+    assert ext_plugin.refresh_userdata(site=site, _manual_refresh=False) is None
+    assert len(ext_plugin.host.requests) == 0
+
+    # 2. 用户手动点击刷新：发 1 次请求并永久缓存
+    first = ext_plugin.refresh_userdata(site=site, _manual_refresh=True)
+    assert first is not None and first["username"] == "tester" and first["ratio"] == 5.0
+    assert len(ext_plugin.host.requests) == 1
+
+    # 3. 60 秒内再次手抖点击：直接返回防连点缓存，不发请求
+    second = ext_plugin.refresh_userdata(site=site, _manual_refresh=True)
+    assert second["username"] == "tester" and len(ext_plugin.host.requests) == 1
+
+    # 4. 即使缓存已过 30 天，后台定时任务仍不发请求，直接永久返回上次缓存
+    ext_plugin._userdata_cache["btn"]["at"] -= 30 * 86400
+    cached_bg = ext_plugin.refresh_userdata(site=site, _manual_refresh=False)
+    assert cached_bg is not None and cached_bg["username"] == "tester"
+    assert len(ext_plugin.host.requests) == 1
+
+    # 5. 非托管站点交还宿主
+    assert ext_plugin.refresh_userdata(site={"id": 9, "domain": "zhuque.in"}, _manual_refresh=True) is None

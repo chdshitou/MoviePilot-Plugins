@@ -18,11 +18,12 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from .adapters import AdapterError, ParsedTorrent, SearchQuery, build_request, parse_response
-from .compat import Host, MediaSource, PluginBase, TorrentInfo, logger, require_admin, settings
+from .compat import Host, MediaSource, PluginBase, TorrentInfo, build_site_userdata, logger, require_admin, settings
 from .config import Config, SITE_MAP, SITE_SPECS, SiteCredential, site_key_from_domain
 from .enrich import NativeSubtitleEnricher
 from .forms import form
 from .safety import SafetyBlockedError, SafetyGuard, is_cloudflare_or_block_html, redact
+from .userdata import ParsedUserData, build_userdata_request, parse_userdata_response
 
 
 class CooldownResetRequest(BaseModel):
@@ -54,7 +55,7 @@ class ExternalIndexer(PluginBase):
     plugin_name = "外站索引扩展"
     plugin_desc = "以站号安全第一为原则，原生接入 PTP/BTN/HDB/BHD/BLU/ACM/FL/ANT/AR/RED 等 15 个外站。"
     plugin_icon = "spider.png"
-    plugin_version = "0.2.4"
+    plugin_version = "0.2.5"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "externalindexer_"
@@ -71,6 +72,7 @@ class ExternalIndexer(PluginBase):
         self._site_records: dict[str, dict[str, Any]] = {}
         self._recent_logs: deque[str] = deque(maxlen=40)
         self._browse_cache: dict[str, dict[str, Any]] = {}
+        self._userdata_cache: dict[str, dict[str, Any]] = {}
         self._enricher: Optional[NativeSubtitleEnricher] = None
 
     def _get_enricher(self) -> NativeSubtitleEnricher:
@@ -216,12 +218,14 @@ class ExternalIndexer(PluginBase):
         return form(enabled_sites=self.cfg.enabled_sites)
 
     def get_module(self) -> Dict[str, Any]:
-        """接管宿主检索方法；仅处理本插件托管站点，其他站点原样放行。"""
+        """接管宿主检索与按需用户统计；仅处理本插件托管站点，其他站点原样放行。"""
         return {
             "search_torrents": self.search_torrents,
             "async_search_torrents": self.async_search_torrents,
             "refresh_torrents": self.refresh_torrents,
             "async_refresh_torrents": self.async_refresh_torrents,
+            "refresh_userdata": self.refresh_userdata,
+            "async_refresh_userdata": self.async_refresh_userdata,
         }
 
     def get_page(self) -> list[dict]:
@@ -658,6 +662,163 @@ class ExternalIndexer(PluginBase):
         return await asyncio.to_thread(
             self.refresh_torrents, site=site, keyword=keyword, cat=cat, page=page,
             mtype=mtype, _manual_browse=is_manual, **kwargs
+        )
+
+    def _userdata_cache_file(self) -> Optional[Path]:
+        if hasattr(self, "get_data_path"):
+            try:
+                root = Path(self.get_data_path())
+                root.mkdir(parents=True, exist_ok=True)
+                return root / "userdata_cache.json"
+            except Exception:
+                return None
+        return None
+
+    def _load_userdata_cache(self, site_key: str) -> tuple[Optional[ParsedUserData], float]:
+        """加载永久保留的用户统计缓存（永不过期，仅在用户手动点击刷新时更新）。"""
+        entry = self._userdata_cache.get(site_key)
+        if not entry:
+            path = self._userdata_cache_file()
+            if path and path.is_file():
+                try:
+                    disk = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(disk, dict):
+                        self._userdata_cache.update(disk)
+                        entry = self._userdata_cache.get(site_key)
+                except Exception:
+                    entry = None
+        if not entry or not isinstance(entry.get("data"), dict):
+            return None, 0.0
+        try:
+            return ParsedUserData(**entry["data"]), float(entry.get("at", 0.0))
+        except Exception:
+            return None, 0.0
+
+    def _save_userdata_cache(self, site_key: str, data: ParsedUserData) -> None:
+        self._userdata_cache[site_key] = {
+            "at": time.time(),
+            "data": asdict(data),
+        }
+        path = self._userdata_cache_file()
+        if path:
+            try:
+                path.write_text(json.dumps(self._userdata_cache, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+
+    @staticmethod
+    def _is_manual_userdata_refresh() -> bool:
+        """判断当前用户统计刷新是否由前端手动点击发起；后台定时任务一律返回 False。"""
+        try:
+            for frame_info in inspect.stack()[1:28]:
+                filename = (frame_info.filename or "").replace("\\", "/").lower()
+                func = (frame_info.function or "").lower()
+                if "api/endpoints/site" in filename or "api/endpoints/dashboard" in filename:
+                    return True
+                if "api/endpoints/" in filename and ("userdata" in func or "statistic" in func or "site" in func):
+                    return True
+        except Exception:
+            return False
+        return False
+
+    def _to_site_userdata(self, data: ParsedUserData, site: dict, spec_name: str, domain: str) -> Any:
+        bare_domain = (urlsplit(domain).hostname or str(site.get("domain") or "")).lower()
+        return build_site_userdata(
+            domain=bare_domain,
+            name=site.get("name") or spec_name,
+            username=data.username,
+            userid=data.userid,
+            user_level=data.user_level,
+            join_at=data.join_at,
+            bonus=data.bonus,
+            upload=data.upload,
+            download=data.download,
+            ratio=data.ratio,
+            seeding=data.seeding,
+            leeching=data.leeching,
+            seeding_size=data.seeding_size,
+            leeching_size=data.leeching_size,
+            message_unread=data.message_unread,
+            updated_day=data.updated_day,
+            updated_time=data.updated_time,
+            err_msg="",
+        )
+
+    def refresh_userdata(self, site: Optional[dict] = None,
+                         _manual_refresh: Optional[bool] = None, **kwargs) -> Optional[Any]:
+        """按需用户统计入口：绝不后台定时轮询；未重新点击时永久返回上次缓存，仅手动点击时拉取。"""
+        if not site:
+            return None
+        site_key = self._resolve_managed_key(site)
+        if not site_key:
+            return None
+        spec = SITE_MAP[site_key]
+        domain = self.cfg.effective_domain(site_key)
+        cached, cached_at = self._load_userdata_cache(site_key)
+        is_manual = self._is_manual_userdata_refresh() if _manual_refresh is None else _manual_refresh
+
+        if not is_manual:
+            if cached is not None:
+                self._log("info", f"{spec.short} 后台定时统计已拦截，返回上次缓存数据（未请求站点）")
+                return self._to_site_userdata(cached, site, spec.short, domain)
+            self._log("info", f"安全护栏已拦截 {spec.short} 的后台定时用户统计（仅手动点击刷新时拉取）")
+            return None
+
+        # 防手抖连点：60 秒内直接返回刚刷新的缓存
+        if cached is not None and (time.time() - cached_at) < 60:
+            self._log("info", f"{spec.short} 命中 60 秒防连点缓存，未重复请求站点")
+            return self._to_site_userdata(cached, site, spec.short, domain)
+
+        base_cred = self.cfg.credentials[site_key]
+        cred = SiteCredential(
+            api_user=base_cred.api_user or str(site.get("token") or "").strip(),
+            api_key=base_cred.api_key or str(site.get("apikey") or "").strip(),
+            username=base_cred.username or str(site.get("token") or "").strip(),
+            passkey=base_cred.passkey or str(site.get("apikey") or "").strip(),
+            rss_key=base_cred.rss_key,
+            cookie=base_cred.cookie or str(site.get("cookie") or "").strip(),
+            domain=base_cred.domain,
+        )
+        secrets = cred.secret_values()
+        try:
+            req = build_userdata_request(spec, cred, domain)
+        except AdapterError as err:
+            self._log("info", redact(str(err), secrets))
+            return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
+
+        try:
+            with self.guard.acquire(site_key):
+                status, body = self.host.execute_request(req, timeout=self.cfg.timeout, proxy_url=self.cfg.proxy_url)
+                if status == 0 or is_cloudflare_or_block_html(body, status):
+                    reason = f"HTTP {status or '网络异常'}（疑似限流或风控拦截）"
+                    self.guard.trip_cooldown(site_key, reason, secrets)
+                    self._log("warning", f"{spec.short} 用户统计触发熔断冷却：{reason}")
+                    return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
+                parsed = parse_userdata_response(spec, body)
+                self._save_userdata_cache(site_key, parsed)
+                self._log("info", f"{spec.short} 手动刷新用户统计成功：用户 {parsed.username or '-'}，分享率 {parsed.ratio}")
+                return self._to_site_userdata(parsed, site, spec.short, domain)
+        except SafetyBlockedError as err:
+            self._log("warning", redact(str(err), secrets))
+            return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
+        except AdapterError as err:
+            safe_msg = redact(str(err), secrets)
+            if err.should_cooldown:
+                self.guard.trip_cooldown(site_key, safe_msg, secrets)
+            self._log("warning", f"{spec.short} 用户统计解析失败：{safe_msg}")
+            return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
+        except Exception as err:
+            safe_msg = redact(f"{type(err).__name__}: {err}", secrets)
+            self.guard.trip_cooldown(site_key, safe_msg, secrets)
+            self._log("warning", f"{spec.short} 用户统计异常并触发冷却：{safe_msg}")
+            return self._to_site_userdata(cached, site, spec.short, domain) if cached is not None else None
+
+    async def async_refresh_userdata(self, site: Optional[dict] = None, **kwargs) -> Optional[Any]:
+        if not site or not self._resolve_managed_key(site):
+            return None
+        is_manual = self._is_manual_userdata_refresh()
+        return await asyncio.to_thread(
+            self.refresh_userdata, site=site, _manual_refresh=is_manual, **kwargs
         )
 
     def api_status(self, principal=Depends(require_admin)) -> dict:
