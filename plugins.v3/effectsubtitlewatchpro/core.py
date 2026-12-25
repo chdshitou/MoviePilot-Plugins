@@ -304,6 +304,17 @@ def _normalize_image_url(url: str, tmdb_domain: str = "image.tmdb.org") -> str:
     return text
 
 
+def _compact_spec(work: dict[str, Any]) -> str:
+    entries = work.get("entries") or []
+    sp = (entries[0].get("specs") or {}) if entries else {}
+    res = str(sp.get("resolution") or "").strip()
+    eff = str(sp.get("effect") or "").strip()
+    src = str(sp.get("source") or "").strip()
+    short_eff = eff.split()[0] if eff else ""
+    parts = [p for p in (res, short_eff or src) if p]
+    return " ".join(parts) or _short_text(str(work.get("top_spec") or ""), 14)
+
+
 def build_plan_b_messages(
     works: list[dict[str, Any]],
     single_card_limit: int = 3,
@@ -311,12 +322,12 @@ def build_plan_b_messages(
     banner_url: str = "",
     tmdb_domain: str = "image.tmdb.org",
     is_new_site: bool = False,
+    plugin_page_url: str = "",
 ) -> list[dict[str, Any]]:
     """方案 B 自适应通知生成器：≤阈值逐部发独立图文卡片；>阈值自动切换为 1 条多海报拼图汇总卡片。"""
     if not works:
         return []
     shown = works[: max(1, int(max_works))]
-    extra_count = max(0, len(works) - len(shown))
     tag = "特效字幕新增站点" if is_new_site else "特效字幕上新"
 
     # 模式 1：命中作品数 ≤ single_card_limit（默认 3），每部作品单独发 1 张精致图文卡片
@@ -350,22 +361,22 @@ def build_plan_b_messages(
             })
         return messages
 
-    # 模式 2：命中作品数 > single_card_limit，自动汇总为 1 条 2.35:1 拼图横幅图文消息（绝不刷屏）
+    # 模式 2：命中作品数 > single_card_limit，汇总为 1 条 2.35:1 拼图横幅 + 紧凑单行摘要（适配微信字数上限绝不截断）
     total_releases = sum(len(w.get("entries") or []) for w in works)
     title = f"🎯 {tag} · {len(works)} 部新作品（共 {total_releases} 条资源）"
+    summary_limit = min(5, len(shown))
     lines = []
-    for idx, work in enumerate(shown, 1):
-        name = _short_text(work["display_name"], 22)
+    for idx, work in enumerate(shown[:summary_limit], 1):
+        name = _short_text(work["display_name"], 12)
         year = f"({work['year']})" if work.get("year") and work["year"] not in name else ""
-        rating = f" ★{float(work['rating']):.1f}" if work.get("rating") else ""
-        spec = work.get("top_spec") or ""
-        sites_str = "、".join((work.get("sites") or [])[:3])
-        meta_line = "｜".join(p for p in (spec, sites_str) if p)
-        lines.append(f"{idx}. {name}{year}{rating} · {meta_line}" if meta_line else f"{idx}. {name}{year}{rating}")
-        if work.get("overview") and idx <= 5:
-            lines.append(f"   {_short_text(work['overview'], 32)}")
-    if extra_count:
-        lines.append(f"… 另有 {extra_count} 部作品请在插件详情页查看")
+        rating = f"★{float(work['rating']):.1f}" if work.get("rating") else ""
+        spec = _compact_spec(work)
+        sites_str = "/".join((work.get("sites") or [])[:2])
+        tail = "｜".join(p for p in (rating, spec, sites_str) if p)
+        lines.append(f"{idx}. {name}{year} {tail}".strip())
+    remaining = len(works) - summary_limit
+    if remaining > 0:
+        lines.append(f"… 另有 {remaining} 部，点击卡片查看全部")
 
     fallback_img = next(
         (_normalize_image_url(w.get("backdrop") or w.get("poster") or "", tmdb_domain) for w in shown if w.get("backdrop") or w.get("poster")),
@@ -376,5 +387,5 @@ def build_plan_b_messages(
         "title": title,
         "text": "\n".join(lines),
         "image": (banner_url or fallback_img) or None,
-        "link": shown[0].get("link") or None,
+        "link": (plugin_page_url or shown[0].get("link")) or None,
     }]

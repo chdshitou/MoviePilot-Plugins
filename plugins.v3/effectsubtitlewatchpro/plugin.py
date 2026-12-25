@@ -41,7 +41,7 @@ class EffectSubtitleWatchPro(PluginBase):
     plugin_name = "特效字幕监控 Pro"
     plugin_desc = "基于 zkmydgth/EffectSubtitleWatch（GPL-3.0）优化：按作品聚合，≤3 部发独立海报剧情图文卡片，>3 部自动拼图汇总。"
     plugin_icon = "subtitle.png"
-    plugin_version = "0.1.3"
+    plugin_version = "0.1.4"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "effectsubtitlewatchpro_"
@@ -274,14 +274,23 @@ class EffectSubtitleWatchPro(PluginBase):
                 media_cache[fp] = info
                 entry["media"] = dict(info)
 
+    def _effective_base_url(self) -> str:
+        return self._base_url or str(getattr(settings, "MOVIEPILOT_URL", "") or "").strip().rstrip("/")
+
     def _public_banner_url(self, banner_path: Path) -> str:
-        base = self._base_url or str(getattr(settings, "MOVIEPILOT_URL", "") or "").strip().rstrip("/")
+        base = self._effective_base_url()
         if not base:
             return ""
         m = re.search(r"banner_([a-f0-9]{12})\.jpg$", banner_path.name)
         if not m:
             return ""
         return f"{base}/api/v1/plugin/{self.__class__.__name__}/banner?key={m.group(1)}"
+
+    def _plugin_page_url(self) -> str:
+        base = self._effective_base_url()
+        if not base:
+            return ""
+        return f"{base}/#/plugins?tab=installed&id={self.__class__.__name__}"
 
     def run_round(self, trigger: str = "manual") -> dict[str, Any]:
         """执行一轮特效字幕监控、按作品聚合与方案 B 图文推送。"""
@@ -337,6 +346,7 @@ class EffectSubtitleWatchPro(PluginBase):
                 banner_url=banner_url,
                 tmdb_domain=tmdb_domain,
                 is_new_site=is_new_site,
+                plugin_page_url=self._plugin_page_url(),
             )
             if self._notify:
                 for msg in messages:

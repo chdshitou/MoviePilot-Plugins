@@ -172,5 +172,8 @@ def test_plugin_lifecycle_baseline_single_and_collage(esw_plugin):
     r3 = esw_plugin.run_round("manual")
     assert r3["works"] == 4 and r3["sent"] == 1 and len(esw_plugin.sent) == 1
     assert "/api/v1/plugin/EffectSubtitleWatchPro/banner?key=" in esw_plugin.sent[0]["image"]
+    assert esw_plugin.sent[0]["link"] == "https://mp.example.com/#/plugins?tab=installed&id=EffectSubtitleWatchPro"
+    # 汇总摘要紧凑单行，绝不超过微信摘要长度限制
+    assert len(esw_plugin.sent[0]["text"].splitlines()) == 4
     # 确认 /banner 路由开启 allow_anonymous=True，确保微信服务器可正常拉取拼图封面
     assert esw_plugin.get_api()[0]["allow_anonymous"] is True
