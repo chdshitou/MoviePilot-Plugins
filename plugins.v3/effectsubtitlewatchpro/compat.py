@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 
 def symbol(modules: tuple[str, ...], name: str, required: bool = True):
@@ -51,14 +52,19 @@ class Host:
         return out
 
     def browse_site(self, domain: str, keyword: str) -> list[Any]:
-        """复用宿主 TorrentsChain().browse() 浏览站点关键词结果。"""
+        """复用宿主 TorrentsChain().browse() 浏览站点关键词结果（必须传入裸域名，如 hdsky.me）。"""
+        raw = str(domain or "").strip()
+        bare = (urlsplit(raw).hostname if "://" in raw else raw.split("/")[0]) or ""
+        bare = bare.strip().lower()
+        if not bare:
+            return []
         chain_cls = symbol(("app.chain.torrents",), "TorrentsChain", required=False)
         if not chain_cls:
             return []
         try:
-            return list(chain_cls().browse(domain=domain, keyword=keyword) or [])
+            return list(chain_cls().browse(domain=bare, keyword=keyword, page=0) or [])
         except Exception as err:
-            logger.warning("【特效字幕监控 Pro】浏览站点 %s（%s）失败：%s", domain, keyword, err)
+            logger.warning("【特效字幕监控 Pro】浏览站点 %s（%s）失败：%s", bare, keyword, err)
             return []
 
     def recognize_media(self, title: str) -> dict[str, Any]:

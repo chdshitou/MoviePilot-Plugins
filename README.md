@@ -18,7 +18,7 @@ https://github.com/chdshitou/MoviePilot-Plugins
 | --- | --- | --- | --- | --- |
 | 资源榜单 | `HotResourceDigest` | 0.2.1 | 从系统缓存汇总电影、电视剧作品榜，支持多维权重策略预设、2.35:1 暗黑海报横幅、极简图文推送与订阅 | [说明](plugins.v3/hotresourcedigest/README.md) |
 | 外站索引扩展 | `ExternalIndexer` | 0.2.15 | 以站号安全第一为原则原生适配 15 个外站，官方 API 优先、跨站并发与单站串行限频熔断，支持按需手动用户统计与原生浏览中文补全 | [说明](plugins.v3/externalindexer/README.md) |
-| 特效字幕监控 Pro | `EffectSubtitleWatchPro` | 0.1.2 | 基于 `zkmydgth/EffectSubtitleWatch`（GPL-3.0）二次开发：按作品聚合，≤3 部发独立海报剧情图文卡片，>3 部自动拼图汇总 | [说明](plugins.v3/effectsubtitlewatchpro/README.md) |
+| 特效字幕监控 Pro | `EffectSubtitleWatchPro` | 0.1.3 | 基于 `zkmydgth/EffectSubtitleWatch`（GPL-3.0）二次开发：按作品聚合，≤3 部发独立海报剧情图文卡片，>3 部自动拼图汇总 | [说明](plugins.v3/effectsubtitlewatchpro/README.md) |
 
 以上插件处于持续迭代阶段。建议先完成基础配置与按需搜索/预览验证，再开启自动化。兼容性源码检查不能替代真实宿主和各通知渠道的联调，详见 [验证记录](docs/verification.md)。
 
