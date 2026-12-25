@@ -44,8 +44,8 @@ def form(site_options: list[dict[str, Any]]):
         )
 
     push_card = section(
-        "基础设置与图文推送（方案 B · 混合自适应）",
-        "命中作品 ≤ 阈值时逐部发送独立海报+剧情图文卡片；超过阈值时自动切换为 1 条 2.35:1 多海报拼图汇总消息，防刷屏。",
+        "基础设置",
+        "配置检查周期、单发图文阈值与外网封面地址。",
         [
             field("enabled", "启用插件", "VSwitch", md=3),
             field("notify", "发送图文通知", "VSwitch", md=3),
@@ -78,10 +78,4 @@ def form(site_options: list[dict[str, Any]]):
         ],
     )
 
-    credit_alert = dict(
-        component="VAlert",
-        props={"type": "info", "variant": "tonal", "class": "mb-2"},
-        text="基于 zkmydgth/moviepilot-plugins（EffectSubtitleWatch，GPL-3.0）二次开发，升级为按作品聚合与方案 B 混合自适应图文推送。",
-    )
-
-    return [dict(component="VForm", content=[push_card, filter_card, credit_alert])], defaults
+    return [dict(component="VForm", content=[push_card, filter_card])], defaults

@@ -2,7 +2,7 @@
 
 定时监控所选站点带「特效字幕」的新上架资源（**只推送通知，不下载、不订阅、不改媒体库**），并将原版纯文本通知全面升级为 **按作品聚合 + 方案 B 混合自适应图文推送**。
 
-当前版本：`0.1.0`。发布仓库：https://github.com/chdshitou/MoviePilot-Plugins 。
+当前版本：`0.1.1`。发布仓库：https://github.com/chdshitou/MoviePilot-Plugins 。
 
 ## 参考与致谢（GPL-3.0）
 

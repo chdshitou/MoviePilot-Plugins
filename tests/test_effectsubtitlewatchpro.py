@@ -136,7 +136,8 @@ def test_filter_group_and_plan_b_single_vs_collage(tmp_path):
 def test_plugin_lifecycle_baseline_single_and_collage(esw_plugin):
     components, defaults = form([{"title": "彩虹岛", "value": 1}])
     assert components[0]["component"] == "VForm" and defaults["single_card_limit"] == 3
-    assert "zkmydgth" in components[0]["content"][2]["text"]
+    assert len(components[0]["content"]) == 2
+    assert components[0]["content"][0]["content"][0]["content"][0]["text"] == "基础设置"
 
     esw_plugin.init_plugin({"enabled": True, "notify": True, "baseline_on_first_run": True, "single_card_limit": 3})
     esw_plugin.host.browse_map["chdbits.co"] = [
