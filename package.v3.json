@@ -57,12 +57,13 @@
   "EffectSubtitleWatchPro": {
     "name": "特效字幕监控 Pro",
     "description": "基于 zkmydgth/EffectSubtitleWatch（GPL-3.0）二次开发：按作品聚合，≤3 部发独立海报剧情图文卡片，>3 部自动生成 2.35:1 多海报拼图汇总。",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "icon": "subtitle.png",
     "author": "chdshitou",
     "level": 1,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v0.1.2": "修复多海报拼图在微信中可能不显示的 3 处隐患：为 /banner 接口补充 allow_anonymous=True（防止微信拉取封面被 401 拦截）、下载海报补齐豆瓣防盗链 Referer / UA / 重定向、延长容器内首次下载中文字体超时至 25s。",
       "v0.1.1": "精简设置页标题为“基础设置”并移除表单底部冗余说明条。",
       "v0.1.0": "首版（参考 zkmydgth/moviepilot-plugins EffectSubtitleWatch）：支持多站特效字幕监控、按作品聚合、复用宿主识别补全海报/剧照/评分/剧情，以及方案 B 自适应图文推送（≤3 部单发图文，>3 部自动拼图汇总）。"
     },

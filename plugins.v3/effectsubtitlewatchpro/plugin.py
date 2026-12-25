@@ -41,7 +41,7 @@ class EffectSubtitleWatchPro(PluginBase):
     plugin_name = "特效字幕监控 Pro"
     plugin_desc = "基于 zkmydgth/EffectSubtitleWatch（GPL-3.0）优化：按作品聚合，≤3 部发独立海报剧情图文卡片，>3 部自动拼图汇总。"
     plugin_icon = "subtitle.png"
-    plugin_version = "0.1.1"
+    plugin_version = "0.1.2"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "effectsubtitlewatchpro_"
@@ -125,6 +125,7 @@ class EffectSubtitleWatchPro(PluginBase):
             "path": "/banner",
             "endpoint": self.api_banner,
             "methods": ["GET"],
+            "allow_anonymous": True,
             "summary": "获取特效字幕多海报拼图横幅",
         }]
 

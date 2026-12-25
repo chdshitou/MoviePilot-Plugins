@@ -117,7 +117,7 @@ class Host:
         )
 
     def download_image(self, url: str, timeout: int = 12) -> Optional[bytes]:
-        """复用宿主 RequestUtils + 系统代理下载 TMDB 海报/剧照（支持相对路径补全）。"""
+        """复用宿主 RequestUtils + 系统代理下载海报/剧照与开源中文字体，兼容豆瓣防盗链与重定向。"""
         text = str(url or "").strip()
         if not text:
             return None
@@ -127,12 +127,19 @@ class Host:
         request_cls = symbol(("app.sdk.network", "app.utils.http"), "RequestUtils", required=False)
         if not request_cls:
             return None
-        kwargs: dict[str, Any] = dict(timeout=timeout)
+        is_font = text.lower().endswith((".otf", ".ttf", ".ttc"))
+        headers: dict[str, str] = {}
+        if "doubanio.com" in text:
+            headers["Referer"] = "https://movie.douban.com/"
+        kwargs: dict[str, Any] = dict(timeout=25 if is_font else timeout, headers=headers or None)
         proxies = getattr(settings, "PROXY", None)
         if proxies:
             kwargs["proxies"] = proxies
+        ua = getattr(settings, "USER_AGENT", None)
+        if ua:
+            kwargs["ua"] = ua
         try:
-            resp = request_cls(**kwargs).get_res(url=text)
+            resp = request_cls(**kwargs).get_res(url=text, allow_redirects=True)
             if resp is not None and int(getattr(resp, "status_code", 0) or 0) == 200:
                 data = getattr(resp, "content", None)
                 return bytes(data) if isinstance(data, (bytes, bytearray)) and data else None
