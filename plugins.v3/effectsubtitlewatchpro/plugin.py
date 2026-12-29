@@ -41,7 +41,7 @@ class EffectSubtitleWatchPro(PluginBase):
     plugin_name = "特效字幕监控 Pro"
     plugin_desc = "基于 zkmydgth/EffectSubtitleWatch（GPL-3.0）优化：按作品聚合，≤3 部发独立海报剧情图文卡片，>3 部自动拼图汇总。"
     plugin_icon = "subtitle.png"
-    plugin_version = "0.1.4"
+    plugin_version = "0.1.5"
     plugin_author = "chdshitou"
     author_url = "https://github.com/chdshitou"
     plugin_config_prefix = "effectsubtitlewatchpro_"
@@ -219,12 +219,14 @@ class EffectSubtitleWatchPro(PluginBase):
         return [s for s in all_sites if s.get("id") is not None and int(s["id"]) in wanted]
 
     def _collect_candidates(self, sites: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        tasks = [(site, kw) for site in sites for kw in self._keywords if site.get("domain")]
+        # 同时拉取“首页最新(None)”与“关键词检索”，避免彩虹岛等 NexusPHP 站仅打 [特效] 标签而标题/副标题无字被站内搜索漏掉
+        query_terms: list[Optional[str]] = [None] + [kw for kw in self._keywords if kw]
+        tasks = [(site, kw) for site in sites for kw in query_terms if site.get("domain")]
         if not tasks:
             return []
         raw_out: list[dict[str, Any]] = []
 
-        def _fetch(site: dict[str, Any], kw: str) -> list[dict[str, Any]]:
+        def _fetch(site: dict[str, Any], kw: Optional[str]) -> list[dict[str, Any]]:
             rows = self.host.browse_site(str(site["domain"]), kw)
             out: list[dict[str, Any]] = []
             for row in rows:

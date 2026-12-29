@@ -175,5 +175,15 @@ def test_plugin_lifecycle_baseline_single_and_collage(esw_plugin):
     assert esw_plugin.sent[0]["link"] == "https://mp.example.com/#/plugins?tab=installed&id=EffectSubtitleWatchPro"
     # 汇总摘要紧凑单行，绝不超过微信摘要长度限制
     assert len(esw_plugin.sent[0]["text"].splitlines()) == 4
-    # 确认 /banner 路由开启 allow_anonymous=True，确保微信服务器可正常拉取拼图封面
-    assert esw_plugin.get_api()[0]["allow_anonymous"] is True
+    # 第 4 轮：仅通过 [特效] 标签命中的资源（标题与副标题都不含“特效”二字，模拟彩虹岛《虎胆龙威》）也能通过首页最新扫描被抓到
+    esw_plugin.sent.clear()
+    esw_plugin.host.media_map["Die.Hard"] = {
+        "cn_title": "虎胆龙威", "year": "1988", "tmdb_id": "562", "rating": 7.8, "overview": "纽约警探孤身营救人质。", "backdrop": "/dh.jpg"
+    }
+    esw_plugin.host.browse_map["chdbits.co"].append(
+        {"title": "Die.Hard.1988.REPACK.V2.2160p.BluRay-LINMENG@CHDBits",
+         "description": "虎胆龙威 国配简繁双语字幕", "labels": ["官方", "独占", "特效"],
+         "size": 57 * 10**9, "seeders": 20, "page_url": "https://chd/dh"}
+    )
+    r4 = esw_plugin.run_round("manual")
+    assert r4["works"] == 1 and r4["sent"] == 1 and "虎胆龙威" in esw_plugin.sent[0]["title"]

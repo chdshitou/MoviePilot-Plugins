@@ -51,8 +51,8 @@ class Host:
             out.append(idx)
         return out
 
-    def browse_site(self, domain: str, keyword: str) -> list[Any]:
-        """复用宿主 TorrentsChain().browse() 浏览站点关键词结果（必须传入裸域名，如 hdsky.me）。"""
+    def browse_site(self, domain: str, keyword: Optional[str] = None) -> list[Any]:
+        """复用宿主 TorrentsChain().browse() 浏览站点结果（裸域名 + page=0；keyword 为空时拉取首页最新种子）。"""
         raw = str(domain or "").strip()
         bare = (urlsplit(raw).hostname if "://" in raw else raw.split("/")[0]) or ""
         bare = bare.strip().lower()
@@ -62,9 +62,12 @@ class Host:
         if not chain_cls:
             return []
         try:
-            return list(chain_cls().browse(domain=bare, keyword=keyword, page=0) or [])
+            kw = str(keyword or "").strip() or None
+            if kw:
+                return list(chain_cls().browse(domain=bare, keyword=kw, page=0) or [])
+            return list(chain_cls().browse(domain=bare, page=0) or [])
         except Exception as err:
-            logger.warning("【特效字幕监控 Pro】浏览站点 %s（%s）失败：%s", bare, keyword, err)
+            logger.warning("【特效字幕监控 Pro】浏览站点 %s（%s）失败：%s", bare, keyword or "首页最新", err)
             return []
 
     def recognize_media(self, title: str) -> dict[str, Any]:
